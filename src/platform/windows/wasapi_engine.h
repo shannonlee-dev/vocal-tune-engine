@@ -78,6 +78,8 @@ public:
     void setTune(int level, int tonic, bool minor);
     std::int64_t tunerLatencyFrames() const;
     int tunerKey() const;                     // notes in use (major tonic), -1 = chromatic
+    // Latest pitch analysis of the live voice (0 Hz = unvoiced), even with tuning off.
+    void pitch(float& detectedHz, float& targetHz, float& confidence) const;
     // Raw mono input for a recorder (exclusive capture locks the mic for everyone else).
     void setCaptureTap(bool on);
     std::size_t readCapture(float* out, std::size_t maxFrames);

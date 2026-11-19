@@ -1,4 +1,4 @@
-# Trap Auto-Tune (Windows, ultra-low latency)
+# Trap Hard-Tune (Windows, ultra-low latency)
 
 Real-time hard-tune vocal processor for a plain USB microphone and wired headphones.
 Developed in WSL2, built and run as a **native Windows x64 executable** (MSVC, native WASAPI).
@@ -99,3 +99,9 @@ The hardware measurement has not been run yet.
 
 Causal pitch detector (YIN vs MPM) as a pure module in `src/pitch/`, tested on synthetic tones in
 WSL. Its analysis window is managed independently of the 144-frame callback.
+
+## License
+
+MIT — see `LICENSE`. Auto-Tune/AutoTune is a trademark of Antares Audio Technologies; this
+project implements its own hard-tune pitch correction and is not affiliated with Antares or
+any product named in the documentation.

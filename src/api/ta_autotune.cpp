@@ -15,7 +15,7 @@ struct ta_tuner {
 
 extern "C" {
 
-int ta_version(void) { return 4; }
+int ta_version(void) { return 5; }
 
 ta_tuner* ta_create(double sample_rate) {
     if (!(sample_rate >= 8000 && sample_rate <= 192000)) return nullptr;
@@ -148,6 +148,15 @@ void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor) {
 int32_t ta_monitor_key(void) {
     std::lock_guard<std::mutex> lock(g_lock);
     return g_engine ? g_engine->tunerKey() : -1;
+}
+
+void ta_monitor_pitch(float* detected_hz, float* target_hz, float* confidence) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    float d = 0, t = 0, c = 0;
+    if (g_engine) g_engine->pitch(d, t, c);
+    if (detected_hz) *detected_hz = d;
+    if (target_hz) *target_hz = t;
+    if (confidence) *confidence = c;
 }
 
 float ta_monitor_peak(void) {

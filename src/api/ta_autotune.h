@@ -53,6 +53,9 @@ TA_API int32_t ta_monitor_running(void);
 TA_API void ta_monitor_set_gain(float gain);
 TA_API void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor);
 TA_API int32_t ta_monitor_key(void);
+/* Live pitch of the monitored voice (version >= 5): detected and snapped target in Hz,
+ * 0 when unvoiced; analysed even when the tune level is 0. */
+TA_API void ta_monitor_pitch(float* detected_hz, float* target_hz, float* confidence);
 TA_API float ta_monitor_peak(void);  /* input peak since the last call, 0..1 */
 TA_API void ta_monitor_get_info(ta_monitor_info* info);
 TA_API void ta_monitor_tap(int32_t on);

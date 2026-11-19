@@ -421,7 +421,8 @@ struct Engine::Impl {
     std::unique_ptr<SpscRing> ring;
     std::unique_ptr<DriftCompensator> drift;
     std::unique_ptr<TimingStats> timing;
-    std::vector<float> monoIn, monoOut;
+    std::vector<float> monoIn, monoOut, monoScratch;
+    std::atomic<float> pitchDetected{0}, pitchTarget{0}, pitchConfidence{0};
     HANDLE stopEvent = nullptr;
     std::thread thread;
     LiveStats stats;
@@ -553,15 +554,18 @@ struct Engine::Impl {
                 if (version != tuneApplied) {
                     tuneApplied = version;
                     const int level = tuneLevel.load(std::memory_order_relaxed);
-                    if (level != 0 && levelNow == 0) tuner->reset();  // no stale audio on re-enable
                     levelNow = level;
                     tuner->setStrength(level == 2 ? 1.0f : 0.0f);
                     tuner->setKey(tuneTonic.load(std::memory_order_relaxed), tuneMinor.load(std::memory_order_relaxed) != 0);
                 }
-                if (levelNow != 0) {
-                    tuner->process(monoOut.data(), monoOut.data(), frames);
-                    tuneKeyOut.store(tuner->keyTonic(), std::memory_order_relaxed);
-                }
+                // The tuner always runs so the pitch display works with tuning off;
+                // its output only replaces the voice when a level is on.
+                tuner->process(monoOut.data(), levelNow != 0 ? monoOut.data() : monoScratch.data(), frames);
+                tuneKeyOut.store(tuner->keyTonic(), std::memory_order_relaxed);
+                const auto& ts = tuner->state();
+                pitchDetected.store(ts.detectedHz, std::memory_order_relaxed);
+                pitchTarget.store(ts.targetHz, std::memory_order_relaxed);
+                pitchConfidence.store(ts.confidence, std::memory_order_relaxed);
             }
             const auto& d = drift->stats();
             stats.fifoStarved.store(d.starved, std::memory_order_relaxed);
@@ -633,6 +637,7 @@ bool Engine::start(const EngineConfig& cfg, std::string& error) {
     m.timing = std::make_unique<TimingStats>(1u << 20);
     m.monoIn.assign(kMaxFrames, 0.0f);
     m.monoOut.assign(kMaxFrames, 0.0f);
+    m.monoScratch.assign(kMaxFrames, 0.0f);
     m.probeMs.assign(kMaxProbes, 0.0);
     m.scope.assign(kRate, 0.0f);
     m.emitQpc.assign(kMaxProbes, 0);
@@ -688,6 +693,12 @@ void Engine::setTune(int level, int tonic, bool minor) {
 }
 
 std::int64_t Engine::tunerLatencyFrames() const { return impl_->tuner ? impl_->tuner->latency() : 0; }
+void Engine::pitch(float& detectedHz, float& targetHz, float& confidence) const {
+    detectedHz = impl_->pitchDetected.load(std::memory_order_relaxed);
+    targetHz = impl_->pitchTarget.load(std::memory_order_relaxed);
+    confidence = impl_->pitchConfidence.load(std::memory_order_relaxed);
+}
+
 int Engine::tunerKey() const {
     return impl_->tuneLevel.load(std::memory_order_relaxed) ? impl_->tuneKeyOut.load(std::memory_order_relaxed) : -1;
 }
