@@ -31,6 +31,8 @@
 // for 200 ms, tau_eff = tau * (1 + 6*humanize/100). Unvoiced / tracking lost: s ramps
 // linearly to 0 over 4 ms, then the shifter gets period 0 and re-syncs to the plain delay.
 // |s| under 0.1 cent is passed as exactly 0 so a reached target lets the shifter re-sync.
+// The shifter gets the period through an 8 ms one-pole (updated every analysis), so
+// detector jitter does not make its cycle-jump window fire extra repeat/drop pairs.
 // The detected pitch describes the analysis window, about one period (plus ~0.3 ms of
 // filtering) in the past, while the output delay stays near m: the correction lags the
 // voice it corrects, so somewhat more vibrato passes than the ideal first-order law,
@@ -70,6 +72,7 @@ public:
           humanN_(std::lround(rate * 0.200)),
           hpR_(std::exp(-2 * kPi * 40.0 / rate)),
           centreA_(1.0 - std::exp(-2 * kPi * 3.0 / (rate / kHop))),
+          shiftA_(1.0 - std::exp(-kHop / (kShiftPeriodSec * rate))),
           shifter_(rate) {
         size_ = 1;
         while (size_ < 2 * (maxLag_ + kDecim) + minWin_ + 16) size_ <<= 1;
@@ -117,6 +120,8 @@ public:
 
     // Diagnostic: the correction currently applied, in cents (output minus input pitch).
     double correctionCents() const { return 1200.0 * sOut_; }
+    // Diagnostic: the shifter's current read delay in samples (see CycleShifter::delay()).
+    double shifterDelay() const { return shifter_.delay(); }
 
     void reset() {
         std::fill(a_.begin(), a_.end(), 0.0f);
@@ -129,7 +134,7 @@ public:
         tracking_ = false;
         lag_ = 0;
         voiced_ = false;
-        period_ = 0;
+        period_ = shiftPeriod_ = 0;
         s_ = sOut_ = sTarget_ = 0;
         rampStep_ = 0;
         note_ = kNoNote;
@@ -156,6 +161,7 @@ private:
     static constexpr double kCoarseSlack = 0.1;  // prefer the shortest lag within this of the best
     static constexpr double kDipDepth = 0.5;     // dip must be below this x mean d/E of shorter lags
     static constexpr double kSnap = 0.1 / 1200.0;  // |s| below 0.1 cent is applied as 0
+    static constexpr double kShiftPeriodSec = 0.008;  // smoothing of the period given to the shifter
     static constexpr int kNoNote = -1000;
     static constexpr int kMajor[7] = {0, 2, 4, 5, 7, 9, 11};
 
@@ -204,7 +210,7 @@ private:
         const double ratio = sOut_ == 0 ? 1.0 : std::exp2(sOut_);
         // The period handed to the shifter changes only at analysis times; once the ramp
         // has reached ratio 1 the shifter is told "unvoiced" so it re-syncs.
-        return shifter_.tick(x, ratio, (voiced_ || s_ != 0) ? period_ : 0.0);
+        return shifter_.tick(x, ratio, (voiced_ || s_ != 0) ? shiftPeriod_ : 0.0);
     }
 
     // d/E for lag L: the newest N = max(L, minimum window) samples against the N before
@@ -324,6 +330,10 @@ private:
         }
         lag_ = static_cast<int>(std::lround(P));
         period_ = P;
+        // The shifter's jump window has no hysteresis: a period that jitters by a fraction
+        // of a sample between analyses fires a drop right after a repeat. It gets a
+        // smoothed period instead, restarted at each note onset.
+        shiftPeriod_ = voiced_ ? shiftPeriod_ + shiftA_ * (P - shiftPeriod_) : P;
         selectTarget(rate_ / P);
     }
 
@@ -387,7 +397,7 @@ private:
     const int minWin_;             // shortest full-rate comparison window (samples)
     const int acqWin_;             // shortest coarse comparison window (decimated samples)
     const std::int64_t rampN_, humanN_;
-    const double hpR_, centreA_;
+    const double hpR_, centreA_, shiftA_;
 
     // Analysis signal rings, each sample written twice so any window is contiguous.
     std::vector<float> a_, dec_;
@@ -404,7 +414,8 @@ private:
     bool tracking_ = false;
     int lag_ = 0;
     bool voiced_ = false;
-    double period_ = 0;
+    double period_ = 0;       // detected period (samples)
+    double shiftPeriod_ = 0;  // smoothed period handed to the shifter
 
     // Target and smoothing.
     ClassicParams params_;

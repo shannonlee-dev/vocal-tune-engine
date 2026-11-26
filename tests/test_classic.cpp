@@ -520,6 +520,60 @@ static void classic_out_of_range_is_safe() {
     CHECK(std::fabs(cents(t.state().detectedHz, 220.0)) < 5.0);
 }
 
+// A steady upward correction only ever repeats cycles (the read pointer runs ahead).
+// The period handed to the shifter must be stable: a raw estimate that jitters by a
+// fraction of a sample between analyses makes the jump window fire a drop right after
+// a repeat (an extra, audible cycle seam).
+static void classic_steady_correction_never_drops() {
+    int worstDrops = 0;
+    for (double flat : {3.0, 10.0, 30.0}) {
+        for (double jitter : {0.0, 0.002}) {
+            for (double noise : {0.003, 0.01}) {
+                std::mt19937 rng(1);
+                std::normal_distribution<double> g(0, 1);
+                const double hz = semis(220.0, -flat);
+                std::vector<float> x(static_cast<std::size_t>(6 * kRate));
+                double phase = 0, drift = 0;
+                for (auto& v : x) {
+                    double s = 0;
+                    for (int k = 1; k <= 8; ++k) s += std::sin(k * phase) / k;
+                    v = static_cast<float>(0.15 * s + noise * g(rng));
+                    drift = 0.999 * drift + 0.001 * g(rng) * jitter * 30;  // slow pitch wander
+                    phase += 2 * kPi * hz * (1 + drift) / kRate;
+                }
+                for (float tau : {0.0f, 20.0f}) {
+                    ta::ClassicTune t(kRate);
+                    t.setParams(classic(tau));
+                    int repeats = 0, drops = 0;
+                    double last = t.shifterDelay();
+                    std::size_t lowAt = 0;  // last sample where the correction was under 1c
+                    for (std::size_t i = 0; i < x.size(); ++i) {
+                        float y;
+                        t.process(&x[i], &y, 1);
+                        const double d = t.shifterDelay();
+                        if (t.correctionCents() < 1.0) lowAt = i;
+                        // Only while the correction has stayed upward (>= 1c) for 2000 samples:
+                        // wander can cross 0 (a legitimate drop) or settle into a re-sync.
+                        if (i > 0.3 * kRate && i - lowAt > 2000) {
+                            if (d - last > 50) ++repeats;
+                            if (last - d > 50) ++drops;
+                        }
+                        last = d;
+                    }
+                    if (drops) {
+                        std::printf("  %2.0fc flat, noise %.3f, wander %.3f, tau %2.0f: %d repeats, %d drops\n", flat, noise,
+                                    jitter, tau, repeats, drops);
+                    }
+                    worstDrops = std::max(worstDrops, drops);
+                }
+            }
+        }
+    }
+    std::printf("  steady upward correction (3/10/30c flat, noise, pitch wander, tau 0/20): worst %d drops in 6 s\n",
+                worstDrops);
+    CHECK(worstDrops == 0);
+}
+
 int main() {
     shifter_ratio_one_is_a_bit_exact_delay();
     shifter_moves_pitch_by_ratio();
@@ -535,6 +589,7 @@ int main() {
     classic_humanize_slows_long_notes();
     classic_key_change_moves_smoothly();
     classic_out_of_range_is_safe();
+    classic_steady_correction_never_drops();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all classic tests passed\n");
     return 0;
