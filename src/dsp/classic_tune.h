@@ -24,8 +24,8 @@
 // pitch more than 75 cents from the held note (past any vibrato swing) for 2 ms is a note
 // change: the centre restarts at the raw pitch, so a legato step retargets in ~20 ms.
 // Flex: when |c - target| > W = W_max * (1 - flex/100), with W_max half the distance to the
-// neighbouring active note on that side, the note is left uncorrected (state().targetHz
-// still shows the selected note).
+// neighbouring active note on that side, the note is left uncorrected and state().targetHz
+// is 0 (no target applied; the selected note is still held for the hysteresis).
 //
 // Retune smoothing. The correction s = log2(output/input pitch) follows
 // log2(targetHz/detectedHz) through s <- a*s + (1-a)*target, a = exp(-1/(tau*rate)) per
@@ -399,7 +399,7 @@ private:
         sTarget_ = correct ? std::clamp(std::log2(targetHz / hz), -1.0, 1.0) : 0.0;
         state_.voiced = true;
         state_.detectedHz = static_cast<float>(hz);
-        state_.targetHz = static_cast<float>(targetHz);
+        state_.targetHz = correct ? static_cast<float>(targetHz) : 0.0f;
     }
 
     bool active(int note) const {

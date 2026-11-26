@@ -397,18 +397,23 @@ static void classic_ignore_vibrato_follows_legato_steps() {
             if (keyed) t.setKey(0, false);
             auto r = runClassic(t, x);
             const auto glideEnd = static_cast<std::size_t>(0.62 * kRate);
-            std::size_t sw = 0;
-            for (std::size_t i = static_cast<std::size_t>(0.6 * kRate); i < x.size() && !sw; ++i)
-                if (r.target[i] > semis(220.0, 50.0)) sw = i;
+            // Switch: the target stops being the old note (the new note, or 0 while Flex
+            // leaves the new note alone); `onNew`: the new note is first reported.
+            std::size_t sw = 0, onNew = 0;
+            for (std::size_t i = static_cast<std::size_t>(0.6 * kRate); i < x.size() && !onNew; ++i) {
+                if (!sw && r.voiced[i] && std::fabs(r.target[i] - 220.0) > 1.0) sw = i;
+                if (r.target[i] > semis(220.0, 50.0)) onNew = i;
+            }
             // The input sits exactly on the new note after the glide, so any correction
             // there drags the voice off it (the bug pulled it 30-70c back to the old note).
             double worstCorr = 0;
             for (std::size_t i = glideEnd + static_cast<std::size_t>(0.010 * kRate); i < glideEnd + static_cast<std::size_t>(0.110 * kRate); ++i)
                 worstCorr = std::max(worstCorr, std::fabs(r.corr[i]));
             double worstOut = 0;
-            std::printf("  %s %s +%3.0fc legato: target switches %.1f ms after the glide starts; correction 10-110 ms after "
-                        "the glide <= %.1fc; output (c re A3)",
-                        pr.name, keyed ? "C major  " : "chromatic", step, sw ? 1000.0 * (sw / kRate - 0.6) : -1.0, worstCorr);
+            std::printf("  %s %s +%3.0fc legato: target leaves the old note %.1f ms after the glide starts (new note "
+                        "from %.1f ms); correction 10-110 ms after the glide <= %.1fc; output (c re A3)",
+                        pr.name, keyed ? "C major  " : "chromatic", step, sw ? 1000.0 * (sw / kRate - 0.6) : -1.0,
+                        onNew ? 1000.0 * (onNew / kRate - 0.6) : -1.0, worstCorr);
             for (int ms : {30, 50}) {
                 const double o = cents(pitchAt(r.y, glideEnd + static_cast<std::size_t>(ms * kRate / 1000), 480), 220.0);
                 std::printf(" +%dms %+.0f", ms, o);
@@ -513,10 +518,18 @@ static void classic_flex_leaves_far_notes() {
         t.process(x.data(), y.data(), x.size());
         const auto at = static_cast<std::size_t>(1.0 * kRate);
         const double out = measureHz(y, at), in = measureHz(x, at);
-        std::printf("  flex 30, %2.0fc sharp: output %+.2f cents from input, %+.2f cents from A3\n", off,
-                    cents(out, in), cents(out, 220.0));
-        if (off == 45.0) CHECK(std::fabs(cents(out, in)) < 3.0);
-        else CHECK(std::fabs(cents(out, 220.0)) < 3.0);
+        // state().targetHz is the note actually applied: 0 while flex leaves the note alone.
+        const auto& st = t.state();
+        std::printf("  flex 30, %2.0fc sharp: output %+.2f cents from input, %+.2f cents from A3; voiced %d, targetHz %.2f\n",
+                    off, cents(out, in), cents(out, 220.0), st.voiced, st.targetHz);
+        CHECK(st.voiced && st.detectedHz > 0);
+        if (off == 45.0) {
+            CHECK(std::fabs(cents(out, in)) < 3.0);
+            CHECK(st.targetHz == 0.0f);
+        } else {
+            CHECK(std::fabs(cents(out, 220.0)) < 3.0);
+            CHECK(std::fabs(cents(st.targetHz, 220.0)) < 0.1);
+        }
     }
 }
 
@@ -764,7 +777,8 @@ static void api_engine_switch() {
                 ta_destroy(t);
             }
             // Engine 1 + parameters + key == ClassicTune, bit for bit.
-            const ta_classic_params cp{35, 30, 30, 12, 0.10f, 1};
+            // Every field distinct and eps off its default, so a swapped field shows.
+            const ta_classic_params cp{35, 40, 25, 12, 0.15f, 1};
             for (int tonic : {-1, 9}) {
                 ta_tuner* t = ta_create_ex(kRate, lowLatency);
                 ta_set_engine(t, 1);
@@ -772,7 +786,9 @@ static void api_engine_switch() {
                 ta_set_classic(t, nullptr);  // ignored
                 ta_set_key(t, tonic, 1);
                 ta::ClassicTune c(kRate);
-                c.setParams(classic(35, 30, 30, 12, true));
+                auto cpp = classic(35, 40, 25, 12, true);
+                cpp.eps = 0.15f;
+                c.setParams(cpp);
                 c.setKey(tonic, true);
                 CHECK(ta_latency(t) == c.latency());
                 CHECK(ta_latency(t) == 8);
