@@ -20,7 +20,9 @@
 //
 // Target. Nearest active note (the 7 notes of the manual key, or all 12) to the pitch in
 // cents, held until another note is closer by hysteresisCents. With ignoreVibrato the
-// choice uses the note centre: pitch in cents through two one-pole 3 Hz low-passes.
+// choice uses the note centre: pitch in cents through two one-pole 3 Hz low-passes. A raw
+// pitch more than 75 cents from the held note (past any vibrato swing) is a note change:
+// the centre restarts at the raw pitch, so a legato step retargets within a few analyses.
 // Flex: when |c - target| > W = W_max * (1 - flex/100), with W_max half the distance to the
 // neighbouring active note on that side, the note is left uncorrected (state().targetHz
 // still shows the selected note).
@@ -162,6 +164,7 @@ private:
     static constexpr double kDipDepth = 0.5;     // dip must be below this x mean d/E of shorter lags
     static constexpr double kSnap = 0.1 / 1200.0;  // |s| below 0.1 cent is applied as 0
     static constexpr double kShiftPeriodSec = 0.008;  // smoothing of the period given to the shifter
+    static constexpr double kNoteChangeCents = 75.0;  // raw pitch this far from the note restarts the centre
     static constexpr int kNoNote = -1000;
     static constexpr int kMajor[7] = {0, 2, 4, 5, 7, 9, 11};
 
@@ -345,6 +348,10 @@ private:
             note_ = kNoNote;
         }
         voiced_ = true;
+        // A raw pitch further from the held note than any vibrato swing is a note change
+        // (a legato step): the centre restarts there instead of crawling across at 3 Hz
+        // while the correction drags the voice back to the old note.
+        if (note_ != kNoNote && std::fabs(c - 100.0 * note_) > kNoteChangeCents) centre1_ = centre2_ = c;
         centre1_ += centreA_ * (c - centre1_);
         centre2_ += centreA_ * (centre1_ - centre2_);
         const double cv = params_.ignoreVibrato ? centre2_ : c;

@@ -378,6 +378,43 @@ static void classic_vibrato_passthrough() {
     CHECK(centreFlips == 0);
 }
 
+// Legato note changes with "ignore vibrato" (the VER2 presets): the note centre is a 3 Hz
+// low-pass, so on its own it needs ~110 ms to cross to the new note while the correction
+// pulls the voice back toward the old one. A raw pitch far past any vibrato swing is a
+// note change: the new note must be targeted within a few analyses of the glide.
+static void classic_ignore_vibrato_follows_legato_steps() {
+    struct Preset { const char* name; ta::ClassicParams p; } presets[] = {
+        {"VER2 ON ", classic(35, 30, 30, 12, true)},
+        {"VER2 MAX", classic(20, 20, 20, 12, true)},
+    };
+    for (int keyed = 0; keyed < 2; ++keyed) {
+        const double step = keyed ? 200.0 : 100.0;  // C major: A3 -> B3; chromatic: A3 -> A#3
+        auto x = fmTone([&](double t) { return semis(220.0, t < 0.6 ? 0.0 : (t < 0.62 ? step * (t - 0.6) / 0.02 : step)); },
+                        1.2);
+        for (auto& pr : presets) {
+            ta::ClassicTune t(kRate);
+            t.setParams(pr.p);
+            if (keyed) t.setKey(0, false);
+            auto r = runClassic(t, x);
+            const auto glideEnd = static_cast<std::size_t>(0.62 * kRate);
+            std::size_t sw = 0;
+            for (std::size_t i = static_cast<std::size_t>(0.6 * kRate); i < x.size() && !sw; ++i)
+                if (r.target[i] > semis(220.0, 50.0)) sw = i;
+            double worst = 0;
+            std::printf("  %s %s +%3.0fc legato: target switches %.1f ms after the glide starts; output (c re A3)",
+                        pr.name, keyed ? "C major  " : "chromatic", step, sw ? 1000.0 * (sw / kRate - 0.6) : -1.0);
+            for (int ms : {10, 30, 50, 80, 110}) {
+                const double o = cents(pitchAt(r.y, glideEnd + static_cast<std::size_t>(ms * kRate / 1000), 480), 220.0);
+                std::printf(" +%dms %+.0f", ms, o);
+                worst = std::max(worst, std::fabs(o - step));
+            }
+            std::printf("\n");
+            CHECK(sw > 0 && sw < static_cast<std::size_t>(0.63 * kRate));
+            CHECK(worst <= 10.0);
+        }
+    }
+}
+
 static void classic_hard_vibrato_flips() {
     // +-60c around the midpoint between A3 and A#3, tau 0, no vibrato ignoring: the
     // target follows the raw pitch across the boundary (the intended hard-tune warble).
@@ -753,6 +790,7 @@ int main() {
     classic_detects_pitch();
     classic_retune_law();
     classic_vibrato_passthrough();
+    classic_ignore_vibrato_follows_legato_steps();
     classic_hard_vibrato_flips();
     classic_flex_leaves_far_notes();
     classic_humanize_slows_long_notes();
