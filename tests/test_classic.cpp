@@ -10,6 +10,7 @@
 #include "api/ta_autotune.h"
 #include "dsp/classic_tune.h"
 #include "dsp/cycle_shifter.h"
+#include "dsp/engine_switch.h"
 #include "pitch/yin.h"
 
 static int failures = 0;
@@ -689,6 +690,59 @@ static void api_engine_switch() {
     std::printf("  C API v6: engine 0 == HardTune, engine 1 == ClassicTune (f32/i16, live/offline, switching)\n");
 }
 
+// ---------------------------------------------------------------------------------------
+// Live engine switch (EngineSwitch, used by the WASAPI engine).
+
+// RMS of y over [from, from + n).
+static double rmsOf(const std::vector<float>& y, std::size_t from, std::size_t n) {
+    double e = 0;
+    for (std::size_t i = from; i < from + n; ++i) e += static_cast<double>(y[i]) * y[i];
+    return std::sqrt(e / static_cast<double>(n));
+}
+
+// Runs a steady in-tune tone on `fromEngine`, switches to `toEngine` at 1 s with a level
+// on, and reports the lowest 5 ms RMS around the switch (relative to steady) and the
+// largest sample step there (relative to the input's largest step).
+static void switchRun(double hz, int fromEngine, int toEngine, double& minRms, double& stepRatio) {
+    const auto x = tone(hz, 1.5);
+    ta::HardTune h(kRate, true);
+    ta::ClassicTune c(kRate);
+    ta::EngineSwitch sw(h, c, kRate, 16384);
+    sw.select(fromEngine);
+    std::vector<float> y(x.size());
+    const std::size_t block = 144, at = 333 * block;  // ~1 s, on a block boundary
+    for (std::size_t i = 0; i < x.size(); i += block) {
+        if (i == at) sw.select(toEngine);
+        CHECK(sw.engine() == (i < at ? fromEngine : toEngine));
+        const std::size_t n = std::min(block, x.size() - i);
+        sw.process(&x[i], &y[i], n, true);
+    }
+    const std::size_t win = 240;
+    double steady = 1e9;
+    for (std::size_t i = at - 9600; i + win <= at; i += 48) steady = std::min(steady, rmsOf(y, i, win));
+    minRms = 1e9;
+    for (std::size_t i = at - win; i < at + 4800; i += 48) minRms = std::min(minRms, rmsOf(y, i, win));
+    minRms /= steady;
+    double inStep = 0;
+    for (std::size_t i = 1; i < x.size(); ++i) inStep = std::max(inStep, (double)std::fabs(x[i] - x[i - 1]));
+    double outStep = 0;
+    for (std::size_t i = at - win; i < at + 4800; ++i) outStep = std::max(outStep, (double)std::fabs(y[i] - y[i - 1]));
+    stepRatio = outStep / inStep;
+}
+
+static void engine_switch_crossfades_without_dropout() {
+    for (double hz : {220.0, 146.83}) {
+        for (int to : {0, 1}) {
+            double minRms = 0, step = 0;
+            switchRun(hz, 1 - to, to, minRms, step);
+            std::printf("  switch %s -> %s at %.0f Hz: lowest 5 ms RMS %.0f%% of steady, max step %.2f x input\n",
+                        to ? "VER1" : "Classic", to ? "Classic" : "VER1", hz, 100 * minRms, step);
+            CHECK(minRms >= 0.5);
+            CHECK(step <= 2.0);
+        }
+    }
+}
+
 int main() {
     shifter_ratio_one_is_a_bit_exact_delay();
     shifter_moves_pitch_by_ratio();
@@ -706,6 +760,7 @@ int main() {
     classic_out_of_range_is_safe();
     classic_steady_correction_never_drops();
     api_engine_switch();
+    engine_switch_crossfades_without_dropout();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all classic tests passed\n");
     return 0;

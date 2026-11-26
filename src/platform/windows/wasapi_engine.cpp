@@ -23,6 +23,7 @@
 #include "diagnostics/timing_stats.h"
 #include "dsp/classic_tune.h"
 #include "dsp/drift_compensator.h"
+#include "dsp/engine_switch.h"
 #include "dsp/hard_tune.h"
 #include "dsp/spsc_ring.h"
 
@@ -456,11 +457,9 @@ struct Engine::Impl {
     ClassicParams classicBuf[2];
     std::atomic<std::uint32_t> classicSeq{0};
     std::uint32_t classicApplied = 0;
-    // Engine switch: the new engine starts reset and fades in over fadeLen frames
-    // while the outgoing one (fadeFrom) keeps running into monoFade.
-    int engineNow = 0, fadeFrom = 0;
-    std::uint32_t fadeLen = 1, fadePos = 1;
-    std::vector<float> monoFade;
+    // Runs the selected engine; a switch holds the outgoing one for the incoming one's
+    // latency, then crossfades 5 ms (see dsp/engine_switch.h).
+    std::unique_ptr<EngineSwitch> engines;
     // Capture tap for an external recorder.
     std::unique_ptr<SpscRing> tap;
     std::atomic<bool> tapOn{false};
@@ -567,19 +566,9 @@ struct Engine::Impl {
                 if (version != tuneApplied) applyTune(version);
                 // The selected tuner always runs so the pitch display works with tuning
                 // off; its output only replaces the voice when a level is on.
-                if (fadePos < fadeLen && levelNow != 0) {
-                    runEngine(fadeFrom, monoOut.data(), monoFade.data(), frames);
-                    runEngine(engineNow, monoOut.data(), monoOut.data(), frames);
-                    for (UINT32 i = 0; i < frames && fadePos < fadeLen; ++i) {
-                        const float w = static_cast<float>(++fadePos) / static_cast<float>(fadeLen);
-                        monoOut[i] = monoFade[i] + w * (monoOut[i] - monoFade[i]);
-                    }
-                } else {
-                    fadePos = fadeLen;  // with tuning off a switch is inaudible: no fade
-                    runEngine(engineNow, monoOut.data(), levelNow != 0 ? monoOut.data() : monoScratch.data(), frames);
-                }
-                tuneKeyOut.store(engineNow == 1 ? classic->keyTonic() : tuner->keyTonic(), std::memory_order_relaxed);
-                const auto& ts = engineNow == 1 ? classic->state() : tuner->state();
+                engines->process(monoOut.data(), levelNow != 0 ? monoOut.data() : monoScratch.data(), frames, levelNow != 0);
+                tuneKeyOut.store(engines->keyTonic(), std::memory_order_relaxed);
+                const auto& ts = engines->state();
                 pitchDetected.store(ts.detectedHz, std::memory_order_relaxed);
                 pitchTarget.store(ts.targetHz, std::memory_order_relaxed);
                 pitchConfidence.store(ts.confidence, std::memory_order_relaxed);
@@ -595,11 +584,6 @@ struct Engine::Impl {
         out.render->ReleaseBuffer(frames, 0);
         written += frames;
         stats.renderFrames.fetch_add(frames, std::memory_order_relaxed);
-    }
-
-    void runEngine(int engine, const float* x, float* y, std::size_t frames) {
-        if (engine == 1) classic->process(x, y, frames);
-        else tuner->process(x, y, frames);
     }
 
     // Audio thread: take the published level, key, engine and Classic parameters.
@@ -620,14 +604,7 @@ struct Engine::Impl {
         tuner->setStrength(level == 2 ? 1.0f : 0.0f);
         tuner->setKey(tonic, minor);
         classic->setKey(tonic, minor);
-        const int engine = tuneEngine.load(std::memory_order_relaxed);
-        if (engine != engineNow) {
-            if (engine == 1) classic->reset();
-            else tuner->reset();
-            fadeFrom = engineNow;
-            engineNow = engine;
-            fadePos = 0;
-        }
+        engines->select(tuneEngine.load(std::memory_order_relaxed));
     }
 
     void run() {
@@ -695,8 +672,8 @@ bool Engine::start(const EngineConfig& cfg, std::string& error) {
     m.measure = cfg.measure;
     m.tuner = cfg.tuner ? std::make_unique<HardTune>(static_cast<double>(m.in.info.rate), true) : nullptr;
     m.classic = cfg.tuner ? std::make_unique<ClassicTune>(static_cast<double>(m.in.info.rate)) : nullptr;
-    m.monoFade.assign(kMaxFrames, 0.0f);
-    m.fadeLen = m.fadePos = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(m.in.info.rate * 0.005)));
+    m.engines = cfg.tuner ? std::make_unique<EngineSwitch>(*m.tuner, *m.classic, static_cast<double>(m.in.info.rate), kMaxFrames)
+                          : nullptr;
     m.tap = std::make_unique<SpscRing>(kRate * 4);  // 4 s of slack for the recorder thread
     m.gain.store(cfg.gain);
     m.stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
