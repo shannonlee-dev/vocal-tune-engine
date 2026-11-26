@@ -1,10 +1,13 @@
-// Classic engine DSP: cycle repeat/drop shifter (pitch accuracy, clicks, bit-exact transparency).
+// Classic engine DSP: cycle repeat/drop shifter (pitch accuracy, clicks, bit-exact transparency)
+// and ClassicTune (detector, target selection, retune smoothing).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <random>
 #include <vector>
 
+#include "dsp/classic_tune.h"
 #include "dsp/cycle_shifter.h"
 #include "pitch/yin.h"
 
@@ -183,6 +186,340 @@ static void shifter_noise_passes_delayed() {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// ClassicTune
+
+// Voice-like tone whose frequency follows hz(t) (phase-continuous).
+static std::vector<float> fmTone(const std::function<double(double)>& hz, double seconds, double amp = 0.3) {
+    std::vector<float> x(static_cast<std::size_t>(seconds * kRate));
+    double phase = 0;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        double s = 0;
+        for (int k = 1; k <= 8; ++k) s += std::sin(k * phase) / k;
+        x[i] = static_cast<float>(amp * s / 2.0);
+        phase += 2 * kPi * hz(static_cast<double>(i) / kRate) / kRate;
+    }
+    return x;
+}
+
+// Short-window pitch measurement: YIN over `window` samples centred on `center`.
+static double pitchAt(const std::vector<float>& y, std::size_t center, std::size_t window) {
+    const std::size_t maxTau = 700;
+    ta::Yin yin(window, 40, maxTau, 0.1f);
+    const std::size_t first = center - window / 2;  // first sample of the compared window
+    auto e = yin.estimate(&y[first - maxTau - 1], 0.5f, 0.0f);
+    return e.voiced ? kRate / e.periodSamples : 0.0;
+}
+
+static double semis(double hz, double c) { return hz * std::pow(2.0, c / 1200.0); }
+
+static ta::ClassicParams classic(float retuneMs, float humanize = 0, float flex = 0, float hyst = 3,
+                                 bool ignoreVibrato = false) {
+    ta::ClassicParams p;
+    p.retuneMs = retuneMs;
+    p.humanize = humanize;
+    p.flex = flex;
+    p.hysteresisCents = hyst;
+    p.ignoreVibrato = ignoreVibrato;
+    return p;
+}
+
+// Runs the tuner one sample at a time, recording the correction (cents) and targetHz.
+struct ClassicRun {
+    std::vector<float> y;
+    std::vector<double> corr, target, detected;
+    std::vector<char> voiced;
+    std::size_t firstVoiced = 0;
+};
+static ClassicRun runClassic(ta::ClassicTune& t, const std::vector<float>& x,
+                             const std::function<void(std::size_t)>& at = nullptr) {
+    ClassicRun r;
+    r.y.resize(x.size());
+    r.corr.resize(x.size());
+    r.target.resize(x.size());
+    r.detected.resize(x.size());
+    r.voiced.resize(x.size());
+    r.firstVoiced = x.size();
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (at) at(i);
+        t.process(&x[i], &r.y[i], 1);
+        r.corr[i] = t.correctionCents();
+        r.target[i] = t.state().targetHz;
+        r.detected[i] = t.state().detectedHz;
+        r.voiced[i] = t.state().voiced;
+        if (r.voiced[i] && r.firstVoiced == x.size()) r.firstVoiced = i;
+    }
+    return r;
+}
+
+// Number of times the (voiced) target note changes.
+static int targetFlips(const ClassicRun& r) {
+    int flips = 0;
+    double last = 0;
+    for (std::size_t i = 0; i < r.target.size(); ++i) {
+        if (!r.voiced[i] || r.target[i] <= 0) continue;
+        if (last > 0 && r.target[i] != last) ++flips;
+        last = r.target[i];
+    }
+    return flips;
+}
+
+static bool allFinite(const std::vector<float>& v) {
+    for (float f : v) if (!std::isfinite(f)) return false;
+    return true;
+}
+
+static void classic_detects_pitch() {
+    for (double hz : {98.0, 220.0, 660.0}) {
+        auto x = tone(hz, 1.0);
+        ta::ClassicTune t(kRate);
+        CHECK(t.latency() == 8);
+        auto r = runClassic(t, x);
+        const auto from = static_cast<std::size_t>(0.3 * kRate);
+        double worst = 0;
+        bool allVoiced = true;
+        for (std::size_t i = from; i < x.size(); ++i) {
+            allVoiced = allVoiced && r.voiced[i];
+            if (r.voiced[i]) worst = std::max(worst, std::fabs(cents(r.detected[i], hz)));
+        }
+        std::printf("  %5.1f Hz: first tracked after %.1f ms, detectedHz error after 0.3 s <= %.3f cents\n", hz,
+                    1000.0 * r.firstVoiced / kRate, worst);
+        CHECK(allVoiced);
+        CHECK(worst < 5.0);
+        if (hz == 220.0) {  // A3 exactly: no correction, the output is the plain delay
+            const auto bad = mismatches(x, r.y, 8, static_cast<std::size_t>(0.5 * kRate));
+            std::printf("  220 Hz in tune: %zu samples differ from x[n-8] after 0.5 s\n", bad);
+            CHECK(bad == 0);
+        }
+    }
+}
+
+static void classic_retune_law() {
+    const double inHz = semis(220.0, -30.0);  // 30 cents flat of A3
+    auto x = tone(inHz, 1.0);
+    {
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(20));
+        auto r = runClassic(t, x);
+        const std::size_t at = r.firstVoiced + static_cast<std::size_t>(0.040 * kRate);
+        const double internal = r.corr[at] / 30.0;
+        const double outFrac = cents(pitchAt(r.y, at, 480), inHz) / 30.0;
+        const double settled = cents(measureHz(r.y, static_cast<std::size_t>(0.5 * kRate)), 220.0);
+        std::printf("  tau 20: tracked at %.1f ms; 40 ms later correction %.1f%% (internal), %.1f%% (output, 10 ms window); "
+                    "settled %+.2f cents from A3\n",
+                    1000.0 * r.firstVoiced / kRate, 100 * internal, 100 * outFrac, settled);
+        CHECK(internal >= 0.80 && internal <= 0.90);
+        CHECK(outFrac >= 0.80 && outFrac <= 0.90);
+        CHECK(std::fabs(settled) < 3.0);
+    }
+    {
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(0));
+        auto r = runClassic(t, x);
+        const auto P = static_cast<std::size_t>(kRate / inHz);
+        const double first = r.corr[r.firstVoiced], onePeriod = r.corr[r.firstVoiced + P];
+        // Window of 3 periods starting one period after the note is first tracked.
+        const double out = cents(pitchAt(r.y, r.firstVoiced + P + 3 * P / 2, 3 * P), 220.0);
+        std::printf("  tau 0: correction %.2f cents when first tracked, %.2f cents one period later (target 30); "
+                    "output from then on %+.2f cents from A3\n",
+                    first, onePeriod, out);
+        CHECK(std::fabs(onePeriod - 30.0) < 3.0);
+        CHECK(std::fabs(out) < 3.0);
+    }
+}
+
+// Output vibrato depth relative to the input: amplitude of the 5.5 Hz component of the
+// short-window pitch track (in cents) over 11 whole cycles.
+static double vibratoAmp(const std::vector<float>& y, double rateHz) {
+    const double t0 = 0.5, t1 = t0 + 11.0 / rateHz;
+    double a = 0, b = 0;
+    int n = 0;
+    for (double t = t0; t < t1; t += 0.0025) {
+        const double hz = pitchAt(y, static_cast<std::size_t>(t * kRate), 480);
+        if (hz <= 0) continue;
+        const double c = cents(hz, 220.0);
+        a += c * std::cos(2 * kPi * rateHz * t);
+        b += c * std::sin(2 * kPi * rateHz * t);
+        ++n;
+    }
+    return 2.0 * std::hypot(a, b) / n;
+}
+
+static ClassicRun vibratoRun(const ta::ClassicParams& p, double centerCents, double depthCents,
+                             std::vector<float>* input = nullptr) {
+    auto x = fmTone([&](double t) { return semis(220.0, centerCents + depthCents * std::sin(2 * kPi * 5.5 * t)); }, 3.0);
+    ta::ClassicTune t(kRate);
+    t.setParams(p);
+    auto r = runClassic(t, x);
+    if (input) *input = x;
+    return r;
+}
+
+static void classic_vibrato_passthrough() {
+    for (float tau : {20.0f, 35.0f}) {
+        std::vector<float> x;
+        auto r = vibratoRun(classic(tau, 0, 0, 12, true), 0.0, 40.0, &x);
+        const double depth = vibratoAmp(r.y, 5.5) / vibratoAmp(x, 5.5);
+        const int flips = targetFlips(r);
+        std::printf("  +-40c 5.5 Hz vibrato, ignore on, tau %2.0f: output depth %.1f%% of input, target changes %d\n",
+                    tau, 100 * depth, flips);
+        if (tau == 20.0f) CHECK(depth >= 0.45 && depth <= 0.70);
+        else CHECK(depth >= 0.65 && depth <= 0.90);
+        CHECK(flips == 0);
+    }
+    // Contrast: vibrato centred 25c sharp swings past the A3/A#3 boundary. Targeting on the
+    // raw pitch flips notes; with "ignore vibrato" the note centre stays on A3.
+    const int rawFlips = targetFlips(vibratoRun(classic(20, 0, 0, 12, false), 25.0, 40.0));
+    const int centreFlips = targetFlips(vibratoRun(classic(20, 0, 0, 12, true), 25.0, 40.0));
+    std::printf("  vibrato centred +25c: target changes %d (ignore off), %d (ignore on)\n", rawFlips, centreFlips);
+    CHECK(rawFlips > 0);
+    CHECK(centreFlips == 0);
+}
+
+static void classic_hard_vibrato_flips() {
+    // +-60c around the midpoint between A3 and A#3, tau 0, no vibrato ignoring: the
+    // target follows the raw pitch across the boundary (the intended hard-tune warble).
+    auto r = vibratoRun(classic(0, 0, 0, 3, false), 50.0, 60.0);
+    double lo = 1e9, hi = 0;
+    for (std::size_t i = 0; i < r.target.size(); ++i)
+        if (r.voiced[i]) { lo = std::min(lo, r.target[i]); hi = std::max(hi, r.target[i]); }
+    const int flips = targetFlips(r);
+    std::printf("  +-60c vibrato between A3 and A#3, tau 0: target changes %d (%.2f .. %.2f Hz)\n", flips, lo, hi);
+    CHECK(flips >= 5);
+    CHECK(std::fabs(cents(lo, 220.0)) < 0.1 && std::fabs(cents(hi, semis(220.0, 100))) < 0.1);
+}
+
+static void classic_flex_leaves_far_notes() {
+    for (double off : {45.0, 15.0}) {
+        const double inHz = semis(220.0, off);
+        auto x = tone(inHz, 1.5);
+        std::vector<float> y(x.size());
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(20, 0, 30));
+        t.process(x.data(), y.data(), x.size());
+        const auto at = static_cast<std::size_t>(1.0 * kRate);
+        const double out = measureHz(y, at), in = measureHz(x, at);
+        std::printf("  flex 30, %2.0fc sharp: output %+.2f cents from input, %+.2f cents from A3\n", off,
+                    cents(out, in), cents(out, 220.0));
+        if (off == 45.0) CHECK(std::fabs(cents(out, in)) < 3.0);
+        else CHECK(std::fabs(cents(out, 220.0)) < 3.0);
+    }
+}
+
+static void classic_humanize_slows_long_notes() {
+    // 2 s held note, 30c flat for 1 s, then a +20c step (10c flat): the target stays A3.
+    auto x = fmTone([](double t) { return semis(220.0, t < 1.0 ? -30.0 : -10.0); }, 2.0);
+    const auto step = static_cast<std::size_t>(1.0 * kRate);
+    double resid[2][2] = {};
+    double settle[2] = {};
+    for (int h = 0; h < 2; ++h) {
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(20, h ? 30.0f : 0.0f));
+        auto r = runClassic(t, x);
+        resid[h][0] = cents(pitchAt(r.y, step + static_cast<std::size_t>(0.040 * kRate), 480), 220.0);
+        resid[h][1] = cents(pitchAt(r.y, step + static_cast<std::size_t>(0.500 * kRate), 480), 220.0);
+        // Settling: first 2.5 ms point after which the output stays within 2c of A3.
+        settle[h] = 0;
+        for (double dt = 0.3; dt >= 0; dt -= 0.0025) {
+            const double c = cents(pitchAt(r.y, step + static_cast<std::size_t>(dt * kRate), 480), 220.0);
+            if (std::fabs(c) > 2.0) { settle[h] = dt + 0.0025; break; }
+        }
+    }
+    std::printf("  2 s note, +20c step at 1 s: 40 ms after the step %+.1fc (H 0) vs %+.1fc (H 30) from A3; "
+                "settled within 2c after %.1f ms vs %.1f ms; 500 ms after %+.2fc vs %+.2fc\n",
+                resid[0][0], resid[1][0], 1000 * settle[0], 1000 * settle[1], resid[0][1], resid[1][1]);
+    CHECK(resid[1][0] > resid[0][0] + 4.0);
+    CHECK(settle[1] > settle[0] + 0.030);
+    CHECK(std::fabs(resid[0][1]) < 2.0 && std::fabs(resid[1][1]) < 2.0);
+
+    // 150 ms note (30c flat) between silences: humanize never engages.
+    const double inHz = semis(220.0, -30.0);
+    auto n = fmTone([&](double) { return inHz; }, 0.15);
+    std::vector<float> s(static_cast<std::size_t>(0.2 * kRate), 0.0f);
+    s.insert(s.end(), n.begin(), n.end());
+    s.resize(s.size() + static_cast<std::size_t>(0.2 * kRate), 0.0f);
+    double out[2] = {};
+    std::vector<float> ys[2];
+    for (int h = 0; h < 2; ++h) {
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(20, h ? 30.0f : 0.0f));
+        ys[h].resize(s.size());
+        t.process(s.data(), ys[h].data(), s.size());
+        out[h] = cents(pitchAt(ys[h], static_cast<std::size_t>(0.32 * kRate), 1920), 220.0);
+    }
+    double maxDiff = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) maxDiff = std::max(maxDiff, (double)std::fabs(ys[0][i] - ys[1][i]));
+    std::printf("  150 ms note: output %+.2fc (H 0) vs %+.2fc (H 30) from A3, max sample difference %.2e\n", out[0],
+                out[1], maxDiff);
+    CHECK(std::fabs(out[0] - out[1]) <= 1.0);
+}
+
+static void classic_key_change_moves_smoothly() {
+    // A3 + 20c held. C major -> A3 (-20c); at 1 s switch to B major (no A): A#3 (+80c).
+    const double inHz = semis(220.0, 20.0);
+    auto x = tone(inHz, 2.0);
+    const auto change = static_cast<std::size_t>(1.0 * kRate);
+    ta::ClassicTune t(kRate);
+    t.setParams(classic(20));
+    t.setKey(0, false);
+    CHECK(t.keyTonic() == 0);
+    auto r = runClassic(t, x, [&](std::size_t i) { if (i == change) t.setKey(11, false); });
+    CHECK(t.keyTonic() == 11);
+    double maxJump = 0;
+    for (std::size_t i = 1; i < x.size(); ++i) maxJump = std::max(maxJump, std::fabs(r.corr[i] - r.corr[i - 1]));
+    const double before = r.target[change - 1], after = r.target[x.size() - 1];
+    const double mid = r.corr[change + static_cast<std::size_t>(0.020 * kRate)];  // one tau later
+    const double out = cents(measureHz(r.y, static_cast<std::size_t>(1.5 * kRate)), semis(220.0, 100));
+    const double click = maxStep(r.y, 0) / maxStep(x, 0);
+    std::printf("  key C -> B: target %.2f -> %.2f Hz, correction 20 ms after %+.1fc (from -20 to +80), "
+                "largest per-sample correction step %.3fc, output %+.2fc from A#3, max step out/in %.3f\n",
+                before, after, mid, maxJump, out, click);
+    CHECK(std::fabs(cents(before, 220.0)) < 0.1);
+    CHECK(std::fabs(cents(after, semis(220.0, 100))) < 0.1);
+    CHECK(mid > 20.0 && mid < 60.0);
+    CHECK(maxJump <= 10.0);
+    CHECK(std::fabs(out) < 3.0);
+    CHECK(click <= 2.0);
+    t.setKey(-1, false);
+    CHECK(t.keyTonic() == -1);
+    t.setKey(9, true);  // A minor = C major's notes
+    CHECK(t.keyTonic() == 0);
+}
+
+static void classic_out_of_range_is_safe() {
+    std::mt19937 rng(5);
+    std::normal_distribution<float> g(0.0f, 0.05f);
+    std::vector<float> noise(48000);
+    for (auto& v : noise) v = g(rng);
+    struct Case { const char* name; std::vector<float> x; } cases[] = {
+        {"1200 Hz", tone(1200.0, 1.0)},
+        {"  50 Hz", tone(50.0, 1.0)},
+        {"  noise", noise},
+    };
+    for (auto& c : cases) {
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(0));
+        auto r = runClassic(t, c.x);
+        const auto bad = mismatches(c.x, r.y, 8, 0);
+        const bool anyVoiced = r.firstVoiced < c.x.size();
+        std::printf("  %s: voiced %s, %zu samples differ from x[n-8], finite %s\n", c.name, anyVoiced ? "yes" : "no",
+                    bad, allFinite(r.y) ? "yes" : "no");
+        CHECK(!anyVoiced);
+        CHECK(bad == 0);
+        CHECK(allFinite(r.y));
+    }
+    // Hard-clipped 220 Hz tone: still periodic, must not produce NaN.
+    auto x = tone(220.0, 1.0, 1.0);
+    for (auto& v : x) v = std::clamp(v, -0.3f, 0.3f);
+    std::vector<float> y(x.size());
+    ta::ClassicTune t(kRate);
+    t.setParams(classic(0));
+    t.process(x.data(), y.data(), x.size());
+    std::printf("  clipped 220 Hz: detected %.2f Hz, finite %s\n", t.state().detectedHz, allFinite(y) ? "yes" : "no");
+    CHECK(allFinite(y));
+    CHECK(std::fabs(cents(t.state().detectedHz, 220.0)) < 5.0);
+}
+
 int main() {
     shifter_ratio_one_is_a_bit_exact_delay();
     shifter_moves_pitch_by_ratio();
@@ -190,6 +527,14 @@ int main() {
     shifter_resyncs_after_correction();
     shifter_resync_fade_interrupted_does_not_click();
     shifter_noise_passes_delayed();
+    classic_detects_pitch();
+    classic_retune_law();
+    classic_vibrato_passthrough();
+    classic_hard_vibrato_flips();
+    classic_flex_leaves_far_notes();
+    classic_humanize_slows_long_notes();
+    classic_key_change_moves_smoothly();
+    classic_out_of_range_is_safe();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all classic tests passed\n");
     return 0;
