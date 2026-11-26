@@ -33,6 +33,22 @@ TA_API void ta_process_f32(ta_tuner* t, const float* in, float* out, int32_t fra
 // Last analysis: detected / target pitch in Hz (0 when unvoiced).
 TA_API void ta_state(const ta_tuner* t, float* detected_hz, float* target_hz, float* confidence);
 
+/* ---- Engine selection (version >= 6) ---------------------------------------------
+ * 0 = VER1 hard tune (default; unchanged), 1 = Classic (Auto-Tune style retune).
+ * ta_process_*, ta_latency, ta_state and ta_key follow the selected engine; ta_set_key
+ * applies to both; ta_set_strength only affects engine 0 (Classic uses its parameters).
+ * Selecting a different engine starts it from a reset state. Unknown values are ignored. */
+typedef struct ta_classic_params {
+    float retune_ms;        /* retune speed time constant, 0 = instant */
+    float humanize;         /* 0..100: slower retune on sustained notes */
+    float flex;             /* 0..100: leave notes far from any target alone */
+    float hysteresis_cents; /* extra cents needed to switch the target note */
+    float eps;              /* detector voicing threshold (0.10 typical) */
+    int32_t ignore_vibrato; /* 1 = steer around vibrato, keeping its depth */
+} ta_classic_params;
+TA_API void ta_set_engine(ta_tuner* t, int32_t engine);
+TA_API void ta_set_classic(ta_tuner* t, const ta_classic_params* p);  /* NULL is ignored */
+
 /* ---- Native low-latency monitor (Windows WASAPI), version >= 4 -------------------
  * Mic -> (hard-tune) -> headphones in one MMCSS audio thread. Devices are chosen by
  * endpoint friendly name (UTF-8, as Windows shows it; NULL/"" = default device).
@@ -52,6 +68,12 @@ TA_API void ta_monitor_stop(void);
 TA_API int32_t ta_monitor_running(void);
 TA_API void ta_monitor_set_gain(float gain);
 TA_API void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor);
+/* Version >= 6: engine of the running monitor (0 = VER1, 1 = Classic; switched with a
+ * 5 ms crossfade) and Classic parameters. Like ta_monitor_set_tune they act on the
+ * running monitor only - call them again after ta_monitor_start. Level 0 stays dry
+ * whatever the engine; ta_monitor_pitch/ta_monitor_key report the selected engine. */
+TA_API void ta_monitor_set_engine(int32_t engine);
+TA_API void ta_monitor_set_classic(const ta_classic_params* p);
 TA_API int32_t ta_monitor_key(void);
 /* Live pitch of the monitored voice (version >= 5): detected and snapped target in Hz,
  * 0 when unvoiced; analysed even when the tune level is 0. */

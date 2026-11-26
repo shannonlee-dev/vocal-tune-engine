@@ -4,18 +4,40 @@
 #include <cmath>
 #include <new>
 
+#include "dsp/classic_tune.h"
 #include "dsp/hard_tune.h"
 
 struct ta_tuner {
-    ta_tuner(double rate, bool lowLatency) : tune(rate, lowLatency) {}
-    ta::HardTune tune;
+    ta_tuner(double rate, bool lowLatency) : tune(rate, lowLatency), classic(rate) {}
+    ta::HardTune tune;       // engine 0 (VER1)
+    ta::ClassicTune classic;  // engine 1
+    int engine = 0;
     float in[1024];
     float out[1024];
+
+    void process(const float* x, float* y, std::size_t n) {
+        if (engine == 1) classic.process(x, y, n);
+        else tune.process(x, y, n);
+    }
+    const ta::TuneState& state() const { return engine == 1 ? classic.state() : tune.state(); }
 };
+
+namespace {
+ta::ClassicParams toClassic(const ta_classic_params& p) {
+    ta::ClassicParams c;
+    c.retuneMs = p.retune_ms;
+    c.humanize = p.humanize;
+    c.flex = p.flex;
+    c.hysteresisCents = p.hysteresis_cents;
+    c.eps = p.eps;
+    c.ignoreVibrato = p.ignore_vibrato != 0;
+    return c;
+}
+}  // namespace
 
 extern "C" {
 
-int ta_version(void) { return 5; }
+int ta_version(void) { return 6; }
 
 ta_tuner* ta_create(double sample_rate) {
     if (!(sample_rate >= 8000 && sample_rate <= 192000)) return nullptr;
@@ -28,14 +50,33 @@ ta_tuner* ta_create_ex(double sample_rate, int32_t low_latency) {
 }
 
 void ta_destroy(ta_tuner* t) { delete t; }
-void ta_reset(ta_tuner* t) { if (t) t->tune.reset(); }
-int64_t ta_latency(const ta_tuner* t) { return t ? t->tune.latency() : 0; }
+void ta_reset(ta_tuner* t) {
+    if (!t) return;
+    t->tune.reset();
+    t->classic.reset();
+}
+int64_t ta_latency(const ta_tuner* t) { return t ? (t->engine == 1 ? t->classic.latency() : t->tune.latency()) : 0; }
 void ta_set_strength(ta_tuner* t, float strength) { if (t) t->tune.setStrength(strength); }
-void ta_set_key(ta_tuner* t, int32_t tonic, int32_t minor) { if (t) t->tune.setKey(tonic, minor != 0); }
-int32_t ta_key(const ta_tuner* t) { return t ? t->tune.keyTonic() : -1; }
+void ta_set_key(ta_tuner* t, int32_t tonic, int32_t minor) {
+    if (!t) return;
+    t->tune.setKey(tonic, minor != 0);
+    t->classic.setKey(tonic, minor != 0);
+}
+int32_t ta_key(const ta_tuner* t) { return t ? (t->engine == 1 ? t->classic.keyTonic() : t->tune.keyTonic()) : -1; }
+
+void ta_set_engine(ta_tuner* t, int32_t engine) {
+    if (!t || (engine != 0 && engine != 1) || engine == t->engine) return;
+    t->engine = engine;
+    if (engine == 1) t->classic.reset();
+    else t->tune.reset();
+}
+
+void ta_set_classic(ta_tuner* t, const ta_classic_params* p) {
+    if (t && p) t->classic.setParams(toClassic(*p));
+}
 
 void ta_process_f32(ta_tuner* t, const float* in, float* out, int32_t frames) {
-    if (t && frames > 0) t->tune.process(in, out, static_cast<std::size_t>(frames));
+    if (t && frames > 0) t->process(in, out, static_cast<std::size_t>(frames));
 }
 
 void ta_process_i16(ta_tuner* t, const int16_t* in, int16_t* out, int32_t frames) {
@@ -43,7 +84,7 @@ void ta_process_i16(ta_tuner* t, const int16_t* in, int16_t* out, int32_t frames
     while (frames > 0) {
         const int32_t n = std::min<int32_t>(frames, 1024);
         for (int32_t i = 0; i < n; ++i) t->in[i] = in[i] * (1.0f / 32768.0f);
-        t->tune.process(t->in, t->out, static_cast<std::size_t>(n));
+        t->process(t->in, t->out, static_cast<std::size_t>(n));
         for (int32_t i = 0; i < n; ++i) {
             const float y = std::clamp(t->out[i] * 32768.0f, -32768.0f, 32767.0f);
             out[i] = static_cast<int16_t>(std::lrint(y));
@@ -56,7 +97,7 @@ void ta_process_i16(ta_tuner* t, const int16_t* in, int16_t* out, int32_t frames
 
 void ta_state(const ta_tuner* t, float* detected_hz, float* target_hz, float* confidence) {
     if (!t) return;
-    const auto& s = t->tune.state();
+    const auto& s = t->state();
     if (detected_hz) *detected_hz = s.detectedHz;
     if (target_hz) *target_hz = s.targetHz;
     if (confidence) *confidence = s.confidence;
@@ -143,6 +184,16 @@ void ta_monitor_set_gain(float gain) {
 void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor) {
     std::lock_guard<std::mutex> lock(g_lock);
     if (g_engine) g_engine->setTune(level, tonic, minor != 0);
+}
+
+void ta_monitor_set_engine(int32_t engine) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (g_engine && (engine == 0 || engine == 1)) g_engine->setEngine(engine);
+}
+
+void ta_monitor_set_classic(const ta_classic_params* p) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (g_engine && p) g_engine->setClassic(toClassic(*p));
 }
 
 int32_t ta_monitor_key(void) {

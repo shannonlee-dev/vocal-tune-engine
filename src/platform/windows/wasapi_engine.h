@@ -10,6 +10,10 @@
 #include <thread>
 #include <vector>
 
+namespace ta {
+struct ClassicParams;
+}
+
 namespace ta::win {
 
 enum class Mode { Exclusive, SharedLowLatency, Shared };
@@ -46,7 +50,7 @@ struct EngineConfig {
     std::uint32_t safetyFrames = 0;   // extra FIFO cushion beyond one capture period
     float gain = 0.0f;                // starts muted; caller must opt in
     bool measure = false;             // emit clicks and time their round trip
-    bool tuner = false;               // run HardTune (low-latency) on the monitored signal
+    bool tuner = false;               // run the live tuners (HardTune / ClassicTune, see setEngine)
 };
 
 struct LiveStats {
@@ -76,7 +80,11 @@ public:
     // Hard-tune on the live path: level 0 = bypass, 1 = ON, 2 = MAX; tonic -1 = auto key.
     // Lock-free: the audio thread applies the change at its next period.
     void setTune(int level, int tonic, bool minor);
-    std::int64_t tunerLatencyFrames() const;
+    // Tuner engine: 0 = HardTune (VER1, default), 1 = ClassicTune. Only the selected
+    // engine runs; a switch resets the new one and crossfades 5 ms. Lock-free like setTune.
+    void setEngine(int engine);
+    void setClassic(const ClassicParams& params);  // one caller thread at a time
+    std::int64_t tunerLatencyFrames() const;       // of the selected engine
     int tunerKey() const;                     // notes in use (major tonic), -1 = chromatic
     // Latest pitch analysis of the live voice (0 Hz = unvoiced), even with tuning off.
     void pitch(float& detectedHz, float& targetHz, float& confidence) const;

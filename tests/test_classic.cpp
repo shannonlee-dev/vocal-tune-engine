@@ -7,6 +7,7 @@
 #include <random>
 #include <vector>
 
+#include "api/ta_autotune.h"
 #include "dsp/classic_tune.h"
 #include "dsp/cycle_shifter.h"
 #include "pitch/yin.h"
@@ -574,6 +575,120 @@ static void classic_steady_correction_never_drops() {
     CHECK(worstDrops == 0);
 }
 
+// ---------------------------------------------------------------------------------------
+// C API (version 6): engine 0 is exactly HardTune, engine 1 exactly ClassicTune.
+
+// Glide + vibrato + a noise burst + silence: exercises voiced, unvoiced and key paths.
+static std::vector<float> apiSignal() {
+    auto x = fmTone([](double t) { return t < 1.0 ? 180.0 * std::pow(2.0, t * 0.4) : 240.0 * (1 + 0.02 * std::sin(2 * kPi * 5.5 * t)); },
+                    2.0);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> u(-0.1f, 0.1f);
+    for (std::size_t i = 60000; i < 66000; ++i) x[i] = u(rng);
+    for (std::size_t i = 80000; i < 84000; ++i) x[i] = 0;
+    return x;
+}
+
+// Feeds x through the API in uneven chunks (as a caller would), f32 or i16.
+static std::vector<float> apiRun(ta_tuner* t, const std::vector<float>& x, bool i16) {
+    std::vector<float> y(x.size());
+    std::vector<int16_t> qi(x.size()), qo(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) qi[i] = static_cast<int16_t>(std::lrint(x[i] * 32767.0f));
+    const std::size_t chunks[] = {480, 1, 333, 2048, 64};
+    for (std::size_t i = 0, k = 0; i < x.size(); ++k) {
+        const std::size_t n = std::min(chunks[k % 5], x.size() - i);
+        if (i16) ta_process_i16(t, &qi[i], &qo[i], static_cast<int32_t>(n));
+        else ta_process_f32(t, &x[i], &y[i], static_cast<int32_t>(n));
+        i += n;
+    }
+    if (i16) for (std::size_t i = 0; i < x.size(); ++i) y[i] = qo[i];
+    return y;
+}
+
+// Same input through a tuner object directly, converted like ta_process_i16 does.
+template <class Tune>
+static std::vector<float> directRun(Tune& tune, const std::vector<float>& x, bool i16) {
+    std::vector<float> in(x), y(x.size());
+    if (i16) for (auto& v : in) v = static_cast<int16_t>(std::lrint(v * 32767.0f)) * (1.0f / 32768.0f);
+    tune.process(in.data(), y.data(), in.size());
+    if (i16)
+        for (auto& v : y) v = static_cast<int16_t>(std::lrint(std::clamp(v * 32768.0f, -32768.0f, 32767.0f)));
+    return y;
+}
+
+static std::size_t firstDiff(const std::vector<float>& a, const std::vector<float>& b) {
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i]) return i;
+    return a.size();
+}
+
+static bool sameState(ta_tuner* t, const ta::TuneState& s) {
+    float d = -1, g = -1, c = -1;
+    ta_state(t, &d, &g, &c);
+    return d == s.detectedHz && g == s.targetHz && c == s.confidence;
+}
+
+static void api_engine_switch() {
+    CHECK(ta_version() == 6);
+    const auto x = apiSignal();
+    for (int lowLatency : {0, 1}) {
+        for (bool i16 : {false, true}) {
+            // Engine 0 (default and explicit) == HardTune, bit for bit.
+            for (int explicitZero : {0, 1}) {
+                ta_tuner* t = ta_create_ex(kRate, lowLatency);
+                if (explicitZero) ta_set_engine(t, 0);
+                ta_set_strength(t, 1.0f);
+                ta::HardTune h(kRate, lowLatency != 0);
+                h.setStrength(1.0f);
+                CHECK(ta_latency(t) == h.latency());
+                const auto a = apiRun(t, x, i16);
+                const auto b = directRun(h, x, i16);
+                const std::size_t d = firstDiff(a, b);
+                if (d != a.size()) std::printf("  engine 0 (ll %d, i16 %d) differs at %zu\n", lowLatency, i16, d);
+                CHECK(d == a.size());
+                CHECK(sameState(t, h.state()));
+                CHECK(ta_key(t) == h.keyTonic());
+                ta_destroy(t);
+            }
+            // Engine 1 + parameters + key == ClassicTune, bit for bit.
+            const ta_classic_params cp{35, 30, 30, 12, 0.10f, 1};
+            for (int tonic : {-1, 9}) {
+                ta_tuner* t = ta_create_ex(kRate, lowLatency);
+                ta_set_engine(t, 1);
+                ta_set_classic(t, &cp);
+                ta_set_classic(t, nullptr);  // ignored
+                ta_set_key(t, tonic, 1);
+                ta::ClassicTune c(kRate);
+                c.setParams(classic(35, 30, 30, 12, true));
+                c.setKey(tonic, true);
+                CHECK(ta_latency(t) == c.latency());
+                CHECK(ta_latency(t) == 8);
+                CHECK(ta_key(t) == c.keyTonic());
+                const auto a = apiRun(t, x, i16);
+                const auto b = directRun(c, x, i16);
+                const std::size_t d = firstDiff(a, b);
+                if (d != a.size()) std::printf("  engine 1 (ll %d, i16 %d, key %d) differs at %zu\n", lowLatency, i16, tonic, d);
+                CHECK(d == a.size());
+                CHECK(sameState(t, c.state()));
+                ta_destroy(t);
+            }
+        }
+        // Switching engines on a used tuner starts the new engine fresh; unknown engines are ignored.
+        ta_tuner* t = ta_create_ex(kRate, lowLatency);
+        apiRun(t, x, false);
+        ta_set_engine(t, 1);
+        ta_set_engine(t, 7);
+        ta::ClassicTune c(kRate);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(c, x, false)) == x.size());
+        ta_set_engine(t, 0);
+        ta::HardTune h(kRate, lowLatency != 0);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(h, x, false)) == x.size());
+        CHECK(ta_latency(t) == h.latency());
+        ta_destroy(t);
+    }
+    std::printf("  C API v6: engine 0 == HardTune, engine 1 == ClassicTune (f32/i16, live/offline, switching)\n");
+}
+
 int main() {
     shifter_ratio_one_is_a_bit_exact_delay();
     shifter_moves_pitch_by_ratio();
@@ -590,6 +705,7 @@ int main() {
     classic_key_change_moves_smoothly();
     classic_out_of_range_is_safe();
     classic_steady_correction_never_drops();
+    api_engine_switch();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all classic tests passed\n");
     return 0;

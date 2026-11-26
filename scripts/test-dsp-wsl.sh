@@ -7,5 +7,5 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Isrc tests/test_dsp.cpp -o bu
 build/wsl/test_dsp
 g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/test_tune.cpp -o build/wsl/test_tune
 build/wsl/test_tune
-g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/test_classic.cpp -o build/wsl/test_classic
+g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/test_classic.cpp src/api/ta_autotune.cpp -o build/wsl/test_classic
 build/wsl/test_classic
