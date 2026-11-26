@@ -30,7 +30,9 @@ TA_API int32_t ta_key(const ta_tuner* t);
 // Mono int16 in -> mono int16 out, same frame count; in and out may alias.
 TA_API void ta_process_i16(ta_tuner* t, const int16_t* in, int16_t* out, int32_t frames);
 TA_API void ta_process_f32(ta_tuner* t, const float* in, float* out, int32_t frames);
-// Last analysis: detected / target pitch in Hz (0 when unvoiced).
+// Last analysis: detected / target pitch in Hz (0 when unvoiced). The target is the note
+// being applied: Classic reports 0 while Flex leaves the note uncorrected, and holds the
+// last values through its short voicing hold (up to 20 ms of detector dropout).
 TA_API void ta_state(const ta_tuner* t, float* detected_hz, float* target_hz, float* confidence);
 
 /* ---- Engine selection (version >= 6) ---------------------------------------------
@@ -50,8 +52,9 @@ TA_API void ta_set_engine(ta_tuner* t, int32_t engine);
 TA_API void ta_set_classic(ta_tuner* t, const ta_classic_params* p);  /* NULL is ignored */
 
 /* ---- Native low-latency monitor (Windows WASAPI), version >= 4 -------------------
- * Mic -> (hard-tune) -> headphones in one MMCSS audio thread. Devices are chosen by
- * endpoint friendly name (UTF-8, as Windows shows it; NULL/"" = default device).
+ * Mic -> (tuner of the selected engine, VER1 or Classic) -> headphones in one MMCSS audio
+ * thread. Devices are chosen by endpoint friendly name (UTF-8, as Windows shows it;
+ * NULL/"" = default device).
  * The input tries exclusive mode (smallest buffers) and falls back to shared; the
  * output is shared so other apps (e.g. the beat) still play. One monitor at a time. */
 typedef struct ta_monitor_info {
@@ -68,15 +71,18 @@ TA_API void ta_monitor_stop(void);
 TA_API int32_t ta_monitor_running(void);
 TA_API void ta_monitor_set_gain(float gain);
 TA_API void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor);
-/* Version >= 6: engine of the running monitor (0 = VER1, 1 = Classic; switched with a
- * 5 ms crossfade) and Classic parameters. Like ta_monitor_set_tune they act on the
- * running monitor only - call them again after ta_monitor_start. Level 0 stays dry
- * whatever the engine; ta_monitor_pitch/ta_monitor_key report the selected engine. */
+/* Version >= 6: engine of the running monitor (0 = VER1, 1 = Classic) and Classic
+ * parameters. While a level is on, a switch keeps the outgoing engine at full weight for
+ * the incoming engine's latency, then crossfades into it over 5 ms. Like
+ * ta_monitor_set_tune they act on the running monitor only - call them again after
+ * ta_monitor_start. Level 0 stays dry whatever the engine (a switch needs no fade);
+ * ta_monitor_pitch/ta_monitor_key report the selected engine. */
 TA_API void ta_monitor_set_engine(int32_t engine);
 TA_API void ta_monitor_set_classic(const ta_classic_params* p);
 TA_API int32_t ta_monitor_key(void);
-/* Live pitch of the monitored voice (version >= 5): detected and snapped target in Hz,
- * 0 when unvoiced; analysed even when the tune level is 0. */
+/* Live pitch of the monitored voice (version >= 5): detected and applied target in Hz,
+ * 0 when unvoiced (target 0 also when Classic's Flex leaves the note alone); analysed
+ * even when the tune level is 0. */
 TA_API void ta_monitor_pitch(float* detected_hz, float* target_hz, float* confidence);
 TA_API float ta_monitor_peak(void);  /* input peak since the last call, 0..1 */
 TA_API void ta_monitor_get_info(ta_monitor_info* info);

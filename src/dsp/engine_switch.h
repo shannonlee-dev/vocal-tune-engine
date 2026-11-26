@@ -2,7 +2,8 @@
 //
 // Only the selected engine runs. select() resets the incoming engine; while a level is
 // on, the outgoing engine keeps running at full weight for the incoming engine's
-// latency() and is then crossfaded into it over 5 ms. With tuning off the output is not heard, so a switch needs no fade.
+// latency() and is then crossfaded into it over 5 ms. With tuning off the output is not
+// heard, so a switch needs no fade.
 //
 // Real-time safe: the fade buffer is allocated in the constructor; reset() only clears.
 #pragma once

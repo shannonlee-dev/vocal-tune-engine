@@ -81,7 +81,8 @@ public:
     // Lock-free: the audio thread applies the change at its next period.
     void setTune(int level, int tonic, bool minor);
     // Tuner engine: 0 = HardTune (VER1, default), 1 = ClassicTune. Only the selected
-    // engine runs; a switch resets the new one and crossfades 5 ms. Lock-free like setTune.
+    // engine runs; a switch resets the new one, holds the old one for the new one's
+    // latency, then crossfades 5 ms (see EngineSwitch). Lock-free like setTune.
     void setEngine(int engine);
     void setClassic(const ClassicParams& params);  // one caller thread at a time
     std::int64_t tunerLatencyFrames() const;       // of the selected engine
