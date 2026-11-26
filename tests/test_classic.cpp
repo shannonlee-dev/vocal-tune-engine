@@ -400,18 +400,93 @@ static void classic_ignore_vibrato_follows_legato_steps() {
             std::size_t sw = 0;
             for (std::size_t i = static_cast<std::size_t>(0.6 * kRate); i < x.size() && !sw; ++i)
                 if (r.target[i] > semis(220.0, 50.0)) sw = i;
-            double worst = 0;
-            std::printf("  %s %s +%3.0fc legato: target switches %.1f ms after the glide starts; output (c re A3)",
-                        pr.name, keyed ? "C major  " : "chromatic", step, sw ? 1000.0 * (sw / kRate - 0.6) : -1.0);
-            for (int ms : {10, 30, 50, 80, 110}) {
+            // The input sits exactly on the new note after the glide, so any correction
+            // there drags the voice off it (the bug pulled it 30-70c back to the old note).
+            double worstCorr = 0;
+            for (std::size_t i = glideEnd + static_cast<std::size_t>(0.010 * kRate); i < glideEnd + static_cast<std::size_t>(0.110 * kRate); ++i)
+                worstCorr = std::max(worstCorr, std::fabs(r.corr[i]));
+            double worstOut = 0;
+            std::printf("  %s %s +%3.0fc legato: target switches %.1f ms after the glide starts; correction 10-110 ms after "
+                        "the glide <= %.1fc; output (c re A3)",
+                        pr.name, keyed ? "C major  " : "chromatic", step, sw ? 1000.0 * (sw / kRate - 0.6) : -1.0, worstCorr);
+            for (int ms : {30, 50}) {
                 const double o = cents(pitchAt(r.y, glideEnd + static_cast<std::size_t>(ms * kRate / 1000), 480), 220.0);
                 std::printf(" +%dms %+.0f", ms, o);
-                worst = std::max(worst, std::fabs(o - step));
+                worstOut = std::max(worstOut, std::fabs(o - step));
             }
             std::printf("\n");
             CHECK(sw > 0 && sw < static_cast<std::size_t>(0.63 * kRate));
-            CHECK(worst <= 10.0);
+            CHECK(worstCorr <= 10.0);
+            CHECK(worstOut <= 10.0);
         }
+    }
+}
+
+// Cuts short gaps into x: silence and noise alternately, each `ms` long, at the given times.
+static void cutGaps(std::vector<float>& x, std::initializer_list<double> at, double ms) {
+    std::mt19937 rng(17);
+    std::uniform_real_distribution<float> u(-0.05f, 0.05f);
+    int k = 0;
+    for (double t : at) {
+        const auto a = static_cast<std::size_t>(t * kRate), b = a + static_cast<std::size_t>(ms * kRate / 1000);
+        for (std::size_t i = a; i < b && i < x.size(); ++i) x[i] = k % 2 ? u(rng) : 0.0f;
+        ++k;
+    }
+}
+
+// Real singing makes the detector fail for 5-20 ms many times a second (a rough cycle, a
+// consonant). A short failure inside a note must not ramp the correction away or restart
+// the note: correction, note, vibrato centre and Humanize's hold survive it. A real note
+// end still releases the correction.
+static void classic_short_dropouts_keep_the_note() {
+    {  // Correction survives 5 and 8 ms gaps; the note end still releases it.
+        const double inHz = semis(220.0, -30.0);
+        auto x = tone(inHz, 1.0);
+        cutGaps(x, {0.40, 0.60}, 5.0);
+        cutGaps(x, {0.70, 0.80}, 8.0);
+        x.resize(x.size() + static_cast<std::size_t>(0.2 * kRate), 0.0f);
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(20));
+        auto r = runClassic(t, x);
+        double minCorr = 1e9;
+        bool allVoiced = true;
+        for (double g : {0.40, 0.60, 0.70, 0.80}) {
+            for (std::size_t i = static_cast<std::size_t>(g * kRate); i < static_cast<std::size_t>((g + 0.04) * kRate); ++i) {
+                minCorr = std::min(minCorr, r.corr[i]);
+                allVoiced = allVoiced && r.voiced[i];
+            }
+        }
+        const auto end = static_cast<std::size_t>(1.0 * kRate), after = end + static_cast<std::size_t>(0.035 * kRate);
+        std::printf("  5/8 ms gaps in a 30c-flat note: correction stays >= %.1fc (target 30), voiced throughout %s; "
+                    "35 ms after the note ends: correction %.1fc, voiced %s\n",
+                    minCorr, allVoiced ? "yes" : "no", r.corr[after], r.voiced[after] ? "yes" : "no");
+        CHECK(minCorr >= 25.0);
+        CHECK(allVoiced);
+        CHECK(r.corr[after] == 0.0 && !r.voiced[after]);
+    }
+    {  // Humanize's 200 ms hold survives a gap 100 ms before a step.
+        auto x = fmTone([](double t) { return semis(220.0, t < 1.0 ? -30.0 : -10.0); }, 1.6);
+        cutGaps(x, {0.90}, 5.0);
+        const auto step = static_cast<std::size_t>(1.0 * kRate);
+        double resid[2] = {};
+        for (int h = 0; h < 2; ++h) {
+            ta::ClassicTune t(kRate);
+            t.setParams(classic(20, h ? 30.0f : 0.0f));
+            auto r = runClassic(t, x);
+            resid[h] = cents(pitchAt(r.y, step + static_cast<std::size_t>(0.040 * kRate), 480), 220.0);
+        }
+        std::printf("  gap 100 ms before a +20c step: 40 ms after the step %+.1fc (H 0) vs %+.1fc (H 30) from A3\n",
+                    resid[0], resid[1]);
+        CHECK(resid[1] > resid[0] + 4.0);
+    }
+    {  // The vibrato centre survives: vibrato centred +25c with gaps every 250 ms.
+        auto x = fmTone([](double t) { return semis(220.0, 25.0 + 40.0 * std::sin(2 * kPi * 5.5 * t)); }, 3.0);
+        cutGaps(x, {0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00, 2.25, 2.50, 2.75}, 5.0);
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(20, 0, 0, 12, true));
+        const int flips = targetFlips(runClassic(t, x));
+        std::printf("  vibrato centred +25c, ignore on, 5 ms gaps every 250 ms: target changes %d\n", flips);
+        CHECK(flips == 0);
     }
 }
 
@@ -791,6 +866,7 @@ int main() {
     classic_retune_law();
     classic_vibrato_passthrough();
     classic_ignore_vibrato_follows_legato_steps();
+    classic_short_dropouts_keep_the_note();
     classic_hard_vibrato_flips();
     classic_flex_leaves_far_notes();
     classic_humanize_slows_long_notes();

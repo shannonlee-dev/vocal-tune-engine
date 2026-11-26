@@ -21,8 +21,8 @@
 // Target. Nearest active note (the 7 notes of the manual key, or all 12) to the pitch in
 // cents, held until another note is closer by hysteresisCents. With ignoreVibrato the
 // choice uses the note centre: pitch in cents through two one-pole 3 Hz low-passes. A raw
-// pitch more than 75 cents from the held note (past any vibrato swing) is a note change:
-// the centre restarts at the raw pitch, so a legato step retargets within a few analyses.
+// pitch more than 75 cents from the held note (past any vibrato swing) for 2 ms is a note
+// change: the centre restarts at the raw pitch, so a legato step retargets in ~20 ms.
 // Flex: when |c - target| > W = W_max * (1 - flex/100), with W_max half the distance to the
 // neighbouring active note on that side, the note is left uncorrected (state().targetHz
 // still shows the selected note).
@@ -30,8 +30,14 @@
 // Retune smoothing. The correction s = log2(output/input pitch) follows
 // log2(targetHz/detectedHz) through s <- a*s + (1-a)*target, a = exp(-1/(tau*rate)) per
 // sample, tau = retuneMs (0 = instant). Humanize: once the same target has been held
-// for 200 ms, tau_eff = tau * (1 + 6*humanize/100). Unvoiced / tracking lost: s ramps
-// linearly to 0 over 4 ms, then the shifter gets period 0 and re-syncs to the plain delay.
+// for 200 ms, tau_eff = tau * (1 + 6*humanize/100).
+// Voicing hold: real singing makes the detector fail for 5-20 ms many times a second (a
+// rough cycle, a consonant, a breathy onset). For up to 20 ms after the last voiced
+// analysis everything is held: s stays where it is, and the note, vibrato centre,
+// Humanize hold, smoothed shifter period and state() (voiced, detected and target pitch)
+// are kept, so a voice that comes back continues the note instead of restarting it. Only
+// when the hold expires is the sound unvoiced: s ramps linearly to 0 over 4 ms, then the
+// shifter gets period 0 and re-syncs to the plain delay.
 // |s| under 0.1 cent is passed as exactly 0 so a reached target lets the shifter re-sync.
 // The shifter gets the period through an 8 ms one-pole (updated every analysis), so
 // detector jitter does not make its cycle-jump window fire extra repeat/drop pairs.
@@ -72,6 +78,8 @@ public:
           acqWin_(static_cast<int>(std::lround(rate * kAcquireWinSec / kDecim))),
           rampN_(std::max<std::int64_t>(1, std::lround(rate * 0.004))),
           humanN_(std::lround(rate * 0.200)),
+          holdN_(std::lround(rate * kHoldSec)),
+          farN_(std::lround(rate * kNoteChangeSec)),
           hpR_(std::exp(-2 * kPi * 40.0 / rate)),
           centreA_(1.0 - std::exp(-2 * kPi * 3.0 / (rate / kHop))),
           shiftA_(1.0 - std::exp(-kHop / (kShiftPeriodSec * rate))),
@@ -136,12 +144,14 @@ public:
         tracking_ = false;
         lag_ = 0;
         voiced_ = false;
+        missed_ = 0;
         period_ = shiftPeriod_ = 0;
         s_ = sOut_ = sTarget_ = 0;
         rampStep_ = 0;
         note_ = kNoNote;
         held_ = 0;
         centre1_ = centre2_ = 0;
+        far_ = 0;
         state_ = {};
         shifter_.reset();
     }
@@ -164,7 +174,10 @@ private:
     static constexpr double kDipDepth = 0.5;     // dip must be below this x mean d/E of shorter lags
     static constexpr double kSnap = 0.1 / 1200.0;  // |s| below 0.1 cent is applied as 0
     static constexpr double kShiftPeriodSec = 0.008;  // smoothing of the period given to the shifter
-    static constexpr double kNoteChangeCents = 75.0;  // raw pitch this far from the note restarts the centre
+    static constexpr double kHoldSec = 0.020;         // voicing hold through short detector failures
+    static constexpr double kResnapRatio = 0.06;      // re-acquired period this far off restarts the smoothing
+    static constexpr double kNoteChangeCents = 75.0;  // raw pitch this far from the note ...
+    static constexpr double kNoteChangeSec = 0.002;   // ... for this long restarts the note centre
     static constexpr int kNoNote = -1000;
     static constexpr int kMajor[7] = {0, 2, 4, 5, 7, 9, 11};
 
@@ -201,12 +214,13 @@ private:
             analyze();
         }
 
-        // Retune smoothing (log pitch ratio), or the ramp back to ratio 1.
-        if (voiced_) {
+        // Retune smoothing (log pitch ratio), frozen during the voicing hold, or the ramp
+        // back to ratio 1.
+        if (voiced_ && missed_ == 0) {
             const double a = held_ >= humanN_ ? coefHuman_ : coef_;
             s_ = a * s_ + (1.0 - a) * sTarget_;
             if (held_ < humanN_) ++held_;
-        } else if (s_ != 0) {
+        } else if (!voiced_ && s_ != 0) {
             s_ = std::fabs(s_) <= rampStep_ ? 0.0 : s_ - std::copysign(rampStep_, s_);
         }
         sOut_ = std::fabs(s_) < kSnap ? 0.0 : s_;
@@ -325,7 +339,12 @@ private:
         tracking_ = P > 0;
         state_.confidence = static_cast<float>(std::clamp(1.0 - r, 0.0, 1.0));
         if (!tracking_) {
-            if (voiced_) rampStep_ = std::fabs(s_) / static_cast<double>(rampN_);
+            if (voiced_) {
+                missed_ += kHop;
+                if (missed_ < holdN_) return;  // voicing hold: keep everything as it is
+                rampStep_ = std::fabs(s_) / static_cast<double>(rampN_);
+            }
+            missed_ = 0;
             voiced_ = false;
             state_.voiced = false;
             state_.detectedHz = state_.targetHz = 0;
@@ -336,7 +355,10 @@ private:
         // The shifter's jump window has no hysteresis: a period that jitters by a fraction
         // of a sample between analyses fires a drop right after a repeat. It gets a
         // smoothed period instead, restarted at each note onset.
-        shiftPeriod_ = voiced_ ? shiftPeriod_ + shiftA_ * (P - shiftPeriod_) : P;
+        // Re-acquired after a hold on a clearly different period: restart it too.
+        const bool resnap = !voiced_ || (missed_ > 0 && std::fabs(P - shiftPeriod_) > kResnapRatio * shiftPeriod_);
+        shiftPeriod_ = resnap ? P : shiftPeriod_ + shiftA_ * (P - shiftPeriod_);
+        missed_ = 0;
         selectTarget(rate_ / P);
     }
 
@@ -345,13 +367,16 @@ private:
         const double c = 6900.0 + 1200.0 * std::log2(hz / 440.0);
         if (!voiced_) {  // note onset
             centre1_ = centre2_ = c;
+            far_ = 0;
             note_ = kNoNote;
         }
         voiced_ = true;
-        // A raw pitch further from the held note than any vibrato swing is a note change
-        // (a legato step): the centre restarts there instead of crawling across at 3 Hz
-        // while the correction drags the voice back to the old note.
-        if (note_ != kNoNote && std::fabs(c - 100.0 * note_) > kNoteChangeCents) centre1_ = centre2_ = c;
+        // A raw pitch further from the held note than any vibrato swing, for 2 ms, is a note
+        // change (a legato step): the centre restarts there instead of crawling across at
+        // 3 Hz while the correction drags the voice back to the old note. The 2 ms ignore
+        // the first, rough estimate after a re-acquisition and momentary octave slips.
+        far_ = note_ != kNoNote && std::fabs(c - 100.0 * note_) > kNoteChangeCents ? far_ + kHop : 0;
+        if (far_ >= farN_) centre1_ = centre2_ = c;
         centre1_ += centreA_ * (c - centre1_);
         centre2_ += centreA_ * (centre1_ - centre2_);
         const double cv = params_.ignoreVibrato ? centre2_ : c;
@@ -403,7 +428,7 @@ private:
     const int cMaxLag_;            // longest decimated lag
     const int minWin_;             // shortest full-rate comparison window (samples)
     const int acqWin_;             // shortest coarse comparison window (decimated samples)
-    const std::int64_t rampN_, humanN_;
+    const std::int64_t rampN_, humanN_, holdN_, farN_;
     const double hpR_, centreA_, shiftA_;
 
     // Analysis signal rings, each sample written twice so any window is contiguous.
@@ -421,6 +446,7 @@ private:
     bool tracking_ = false;
     int lag_ = 0;
     bool voiced_ = false;
+    std::int64_t missed_ = 0;  // samples since the last voiced analysis while held (0 = not holding)
     double period_ = 0;       // detected period (samples)
     double shiftPeriod_ = 0;  // smoothed period handed to the shifter
 
@@ -431,6 +457,7 @@ private:
     int note_ = kNoNote;
     std::int64_t held_ = 0;
     double centre1_ = 0, centre2_ = 0;
+    std::int64_t far_ = 0;  // samples the raw pitch has been kNoteChangeCents from the note
     double s_ = 0, sOut_ = 0, sTarget_ = 0, rampStep_ = 0;
 
     TuneState state_;
