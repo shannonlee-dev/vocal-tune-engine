@@ -129,6 +129,30 @@ static void shifter_resyncs_after_correction() {
     CHECK(s.transparent());
 }
 
+// A correction that hovers around the 0.5 cent threshold can restart in the middle
+// of the 5 ms re-sync fade. The fading-out voice must not vanish in one sample.
+static void shifter_resync_fade_interrupted_does_not_click() {
+    double worst = 0;
+    for (double c : {50.0, -50.0}) {
+        const double ratio = std::pow(2.0, c / 1200.0);
+        for (double startS = 0.20; startS < 0.40; startS += 0.0123) {
+            for (int off : {1, 5, 40, 120, 239}) {
+                auto x = tone(220.0, 0.7);
+                std::vector<float> y(x.size());
+                ta::CycleShifter s(kRate);
+                // Steady (ratio 1) for 20 ms starts the re-sync fade; it is interrupted `off`
+                // samples into the 5 ms fade.
+                const auto a = static_cast<std::size_t>(startS * kRate), b = a + 960 + off;
+                for (std::size_t i = 0; i < x.size(); ++i)
+                    y[i] = s.tick(x[i], (i < a || i >= b) ? ratio : 1.0, kRate / 220.0);
+                worst = std::max(worst, maxStep(y, 0) / maxStep(x, 0));
+            }
+        }
+    }
+    std::printf("  re-sync fade interrupted: worst max step out/in %.3f\n", worst);
+    CHECK(worst <= 2.0);
+}
+
 static void shifter_noise_passes_delayed() {
     std::mt19937 rng(11);
     std::normal_distribution<float> g(0.0f, 0.05f);
@@ -164,6 +188,7 @@ int main() {
     shifter_moves_pitch_by_ratio();
     shifter_cycle_jumps_do_not_click();
     shifter_resyncs_after_correction();
+    shifter_resync_fade_interrupted_does_not_click();
     shifter_noise_passes_delayed();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all classic tests passed\n");

@@ -87,15 +87,18 @@ public:
         const bool steady = !voiced || std::fabs(1200.0 * std::log2(ratio)) < 0.5;
         settled_ = steady ? std::min(settled_ + 1, resyncN_) : 0;
 
-        if (transparent_ && !steady) {
+        // A fade in progress always runs to its end: leaving transparency, re-sync and
+        // cycle jumps wait for it, so a voice that is still audible never vanishes.
+        const bool fading = fadeLeft_ > 0;
+        if (transparent_ && !steady && !fading) {
             transparent_ = false;
             d_ = kM;
-        } else if (!transparent_ && settled_ >= resyncN_) {
+        } else if (!transparent_ && settled_ >= resyncN_ && !fading) {
             startFade(resyncFade_);  // old voice keeps reading at d_, new one is x[n - m]
             transparent_ = true;
         }
 
-        if (!transparent_ && voiced) {
+        if (!transparent_ && voiced && !fading) {
             const double P = std::clamp(periodSamples, 16.0, maxPeriod_);
             const auto len = std::max<std::int64_t>(1, std::lround(P / 8));
             // Jump early enough that the fading-out voice never reads closer than m.
@@ -129,7 +132,7 @@ private:
     static constexpr int kTaps = 16;
     static constexpr int kPhases = 512;
 
-    // A new fade replaces any fade still running (its old voice is dropped).
+    // Only called when no fade is running.
     void startFade(std::int64_t len) {
         dOld_ = transparent_ ? static_cast<double>(kM) : d_;
         fadeLen_ = len;
