@@ -9,3 +9,5 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/test_tune.cpp -o build/wsl/
 build/wsl/test_tune
 g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/test_classic.cpp src/api/ta_autotune.cpp -o build/wsl/test_classic
 build/wsl/test_classic
+g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/test_vocal.cpp -o build/wsl/test_vocal
+build/wsl/test_vocal
