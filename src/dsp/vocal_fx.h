@@ -228,16 +228,21 @@ private:
 // Slow automatic level (vocal rider) between the expander and the tuner: brings the voiced
 // RMS to -18 dBFS, boosting up to +24 dB and cutting up to -12 dB (the spec's +-12 dB
 // cannot bring a -30 dBFS-peak take - voiced RMS ~-42 dBFS, a quiet dynamic mic - near a
-// -6 dBFS-peak one; the chain test needs +23 dB). Voiced level: 200 ms RMS, updated only while voiced;
-// gain follows the needed gain with a 2.5 s time constant (12 dB step within 2 dB in ~4.5 s).
+// -6 dBFS-peak one; the chain test needs +23 dB). Voiced level: 200 ms RMS, updated only while voiced.
+// The gain follows the needed gain asymmetrically: boosts slowly (3 s time constant, a 12 dB
+// step within 2 dB in ~5.5 s) and cuts fast (0.4 s). Anything the expander lets through
+// before the singing - beat or guide-vocal bleed in the headphones - can make the gain creep
+// up; the fast cut takes that excess off within a syllable of the first loud phrase instead
+// of letting the compressors crush it for seconds.
 // Frozen while the input is below -60 dBFS (5 ms RMS) or the caller says so (expander closed).
 class AutoLevel {
 public:
     static constexpr double kTargetDb = -18.0, kMaxBoostDb = 24.0, kMaxCutDb = 12.0, kSilenceDb = -60.0;
+    static constexpr double kBoostSec = 3.0, kCutSec = 0.4;
 
     explicit AutoLevel(double rate)
-        : aFast_(tauCoef(rate, 0.005)), aLevel_(tauCoef(rate, 0.200)), aGain_(tauCoef(rate, 2.5)),
-          silencePow_(std::pow(10.0, kSilenceDb / 10.0)) {
+        : aFast_(tauCoef(rate, 0.005)), aLevel_(tauCoef(rate, 0.200)), aBoost_(tauCoef(rate, kBoostSec)),
+          aCut_(tauCoef(rate, kCutSec)), silencePow_(std::pow(10.0, kSilenceDb / 10.0)) {
         reset();
     }
 
@@ -251,7 +256,7 @@ public:
     // back into the chain continues at the gain it left with).
     void resetKeepGain() { fast_ = 0; }
 
-    // Start from a known voiced RMS (e.g. the first 3 s of a take) instead of 0 dB gain.
+    // Start from a known voiced RMS (e.g. a whole take measured offline) instead of 0 dB gain.
     void setHintDb(float voicedRmsDb) {
         const double db = std::isfinite(voicedRmsDb) ? std::clamp<double>(voicedRmsDb, -100.0, 0.0) : kTargetDb;
         levelPow_ = std::pow(10.0, db / 10.0);
@@ -264,7 +269,7 @@ public:
         if (!freeze && fast_ > silencePow_) {
             levelPow_ = follow(levelPow_, p, aLevel_);
             const double target = std::clamp(kTargetDb - powToDb(levelPow_), -kMaxCutDb, kMaxBoostDb);
-            gainDb_ = follow(gainDb_, target, aGain_);
+            gainDb_ = follow(gainDb_, target, target > gainDb_ ? aBoost_ : aCut_);
         }
         return static_cast<float>(x * dbToGain(gainDb_));
     }
@@ -272,7 +277,7 @@ public:
     double gainDb() const { return gainDb_; }
 
 private:
-    double aFast_, aLevel_, aGain_, silencePow_;
+    double aFast_, aLevel_, aBoost_, aCut_, silencePow_;
     double fast_ = 0, levelPow_ = 0, gainDb_ = 0;
 };
 

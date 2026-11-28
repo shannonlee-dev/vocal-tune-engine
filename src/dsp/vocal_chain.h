@@ -264,7 +264,8 @@ public:
 
     void setKey(int tonic, bool minor) { tune_.setKey(tonic, minor); }
 
-    // Start the AutoLevel from a known voiced RMS (file renders: the first 3 s of the take).
+    // Start the AutoLevel from a known voiced RMS (file renders: the whole take, high-passed
+    // at 90 Hz like the AutoLevel input, frames within 20 dB of its loud end).
     // Call after reset().
     void setLevelHint(float voicedRmsDb) { autoLevel_.setHintDb(voicedRmsDb); }
 

@@ -199,7 +199,7 @@ static void compressors_reduce_dynamic_range() {
 static void autolevel_converges_and_holds_in_silence() {
     {
         ta::fx::AutoLevel a(kRate);
-        auto x = voice(220.0, 6.0, -30.0);
+        auto x = voice(220.0, 8.0, -30.0);  // boosts follow with a 3 s time constant
         const std::size_t end = x.size();
         append(x, std::vector<float>(at(2.0), 0.0f));
         std::vector<float> y(x.size());
@@ -210,7 +210,7 @@ static void autolevel_converges_and_holds_in_silence() {
             if (i >= end) worst = std::max(worst, std::fabs(a.gainDb() - g0));
         }
         const double out = rmsDb(y, end - at(0.5), end);
-        std::printf("  -30 dBFS voice 6 s: output %.2f dBFS (gain %+.2f dB); silence 2 s: gain moved %.3f dB\n", out, g0, worst);
+        std::printf("  -30 dBFS voice 8 s: output %.2f dBFS (gain %+.2f dB); silence 2 s: gain moved %.3f dB\n", out, g0, worst);
         CHECK(std::fabs(out + 18.0) <= 2.0);
         CHECK(worst <= 0.5);
     }
@@ -222,6 +222,40 @@ static void autolevel_converges_and_holds_in_silence() {
         const double out = rmsDb(y, 0, y.size());
         std::printf("  setHintDb(-30): first 100 ms output %.2f dBFS\n", out);
         CHECK(std::fabs(out + 18.0) <= 3.0);
+    }
+    {
+        // Freeze (the chain passes "expander closed"): a loud voice moves neither the gain
+        // nor the voiced level; once released the gain adapts from where it was.
+        ta::fx::AutoLevel a(kRate);
+        a.setHintDb(-30.0f);
+        const double g0 = a.gainDb();
+        const auto x = voice(220.0, 2.0, -6.0);
+        double worst = 0;
+        for (const float v : x) {
+            a.tick(v, true);
+            worst = std::max(worst, std::fabs(a.gainDb() - g0));
+        }
+        for (std::size_t i = 0; i < at(0.1); ++i) a.tick(x[i], false);
+        std::printf("  freeze: -6 dBFS voice 2 s frozen: gain moved %.3f dB (from %+.1f); 100 ms unfrozen: %+.2f dB\n",
+                    worst, g0, a.gainDb());
+        CHECK(worst == 0.0);
+        CHECK(a.gainDb() < g0 - 0.5);
+    }
+    {
+        // Cuts are much faster than boosts: excess gain (crept up on quiet bleed) comes off
+        // within a syllable, missing gain is added slowly (no creep on short quiet spells).
+        ta::fx::AutoLevel cut(kRate), boost(kRate);
+        cut.setHintDb(-42.0f);    // +24 dB, then a -18 dBFS voice: needs 0 dB
+        boost.setHintDb(-6.0f);   // -12 dB, then a -30 dBFS voice: needs +12 dB
+        const auto loud = voice(220.0, 0.5, -18.0), quiet = voice(220.0, 0.5, -30.0);
+        for (std::size_t i = 0; i < loud.size(); ++i) {
+            cut.tick(loud[i]);
+            boost.tick(quiet[i]);
+        }
+        std::printf("  0.5 s: cut +24 -> %+.1f dB (excess left %.1f dB); boost -12 -> %+.1f dB (%.1f dB gained)\n",
+                    cut.gainDb(), cut.gainDb(), boost.gainDb(), boost.gainDb() + 12.0);
+        CHECK(cut.gainDb() <= 24.0 * 0.5);          // over half the excess gone in 0.5 s
+        CHECK(boost.gainDb() + 12.0 <= 12.0 * 0.2);  // under a fifth of the missing gain
     }
 }
 
@@ -580,6 +614,39 @@ static void chain_tunes_pitch() {
     }
 }
 
+// Pre-singing bleed (a beat with a guide vocal in the headphones, picked up by the mic):
+// gappy voice-like sound at -60 dBFS RMS that the expander lets through between its gaps,
+// then the singer comes in at a normal level. The AutoLevel may creep up on the bleed, but
+// the excess must come off fast: within 0.5 s of the first phrase the 1176 is back to
+// normal gain reduction instead of crushing the phrase for seconds.
+static void chain_first_phrase_after_bleed() {
+    auto bleed = song(-6.0, 10.0, 51);
+    const double scale = std::pow(10.0, (-60.0 - rmsDb(bleed, 0, bleed.size())) / 20.0);
+    for (auto& v : bleed) v = static_cast<float>(v * scale);
+    const auto sing = song(-6.0, 4.0, 52);
+    for (const bool withBleed : {false, true}) {
+        std::vector<float> x;
+        if (withBleed) append(x, bleed);
+        const std::size_t start = x.size() + at(0.3);  // song() starts singing after 0.3 s
+        append(x, sing);
+        ta::VocalChain c(kRate);
+        c.setLevel(1);
+        double alAtStart = 0, grFirst = 0, grAfter = 0, alMaxBleed = -1e9;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            float y;
+            c.process(&x[i], &y, 1);
+            if (i < start) alMaxBleed = std::max(alMaxBleed, c.autoLevel().gainDb());
+            if (i == start) alAtStart = c.autoLevel().gainDb();
+            if (i >= start && i < start + at(0.5)) grFirst = std::max(grFirst, c.comp().grDb());
+            if (i >= start + at(0.5) && i < start + at(3.0)) grAfter = std::max(grAfter, c.comp().grDb());
+        }
+        std::printf("  %s: AutoLevel max before singing %+.1f dB, at singing start %+.1f dB; 1176 GR max first 0.5 s %.1f dB, 0.5-3 s %.1f dB\n",
+                    withBleed ? "10 s bleed at -60 dBFS then voice" : "voice alone", alMaxBleed, alAtStart, grFirst, grAfter);
+        CHECK(grAfter <= 10.0);
+    }
+    // The bleed's creep comes off within a syllable: AutoLevel cuts much faster than it boosts.
+}
+
 static void chain_silence_stays_silent() {
     for (int level : {0, 1, 2}) {
         const auto y = runChain(level, std::vector<float>(at(3.0), 0.0f));
@@ -632,6 +699,8 @@ int main() {
     chain_reverb_tail_decays();
     std::printf("chain_tunes_pitch\n");
     chain_tunes_pitch();
+    std::printf("chain_first_phrase_after_bleed\n");
+    chain_first_phrase_after_bleed();
     std::printf("chain_silence_stays_silent\n");
     chain_silence_stays_silent();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }

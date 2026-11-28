@@ -62,7 +62,8 @@ TA_API void ta_set_classic(ta_tuner* t, const ta_classic_params* p);  /* NULL is
  * ta_set_level: 1 = ON (default), 2 = MAX, 0 = off (input delayed by the latency); other
  * values are ignored. Only engine 2 uses it; engines 0 and 1 are unaffected.
  * ta_set_level_hint: start the chain's AutoLevel from the voiced RMS (dBFS) of the take
- * (e.g. its first 3 s) instead of 0 dB gain; call it after ta_set_engine / ta_reset. */
+ * (file renders: the whole take, high-passed at 90 Hz, loud frames only) instead of 0 dB
+ * gain; call it after ta_set_engine / ta_reset. */
 TA_API void ta_set_level(ta_tuner* t, int32_t level);
 TA_API void ta_set_level_hint(ta_tuner* t, float voiced_rms_dbfs);
 
