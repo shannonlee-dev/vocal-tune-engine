@@ -429,6 +429,50 @@ static void classic_ignore_vibrato_follows_legato_steps() {
     }
 }
 
+// Wide vibrato (+-60c) sung off-centre with "ignore vibrato" (the VER2 presets): every
+// half cycle the raw pitch swings more than the note-change threshold (75c) from the held
+// note, but it stays near the vibrato centre, so it is not a legato step. The note-change
+// escape must not restart the centre there: that flipped the target every half cycle and
+// left the output ~30c sharp with the vibrato squashed.
+static void classic_ignore_vibrato_survives_wide_offcentre_vibrato() {
+    struct Preset { const char* name; ta::ClassicParams p; } presets[] = {
+        {"VER2 ON ", classic(35, 30, 30, 12, true)},
+        {"VER2 MAX", classic(20, 20, 20, 12, true)},
+    };
+    for (double centre : {20.0, 25.0}) {
+        for (auto& pr : presets) {
+            CHECK(pr.p.eps == 0.10f);
+            auto r = vibratoRun(pr.p, centre, 60.0);  // chromatic, 3 s, 5.5 Hz
+            int flips = 0;
+            double last = 0;
+            for (std::size_t i = static_cast<std::size_t>(0.5 * kRate); i < r.target.size(); ++i) {
+                if (!r.voiced[i] || r.target[i] <= 0) continue;
+                if (last > 0 && r.target[i] != last) ++flips;
+                last = r.target[i];
+            }
+            // Output pitch centre (c re A3) over 13 whole vibrato cycles from 0.5 s.
+            const double t0 = 0.5, t1 = t0 + 13.0 / 5.5;
+            double sum = 0, lo = 1e9, hi = -1e9;
+            int n = 0;
+            for (double t = t0; t < t1; t += 0.0025) {
+                const double hz = pitchAt(r.y, static_cast<std::size_t>(t * kRate), 480);
+                if (hz <= 0) continue;
+                const double c = cents(hz, 220.0);
+                sum += c;
+                lo = std::min(lo, c);
+                hi = std::max(hi, c);
+                ++n;
+            }
+            const double mean = n ? sum / n : 1e9;
+            std::printf("  %s +-60c vibrato centred %+.0fc: target changes after 0.5 s %d; output centre %+.1fc "
+                        "(range %+.0f..%+.0fc)\n",
+                        pr.name, centre, flips, mean, lo, hi);
+            CHECK(flips == 0);
+            CHECK(std::fabs(mean) <= 10.0);
+        }
+    }
+}
+
 // Cuts short gaps into x: silence and noise alternately, each `ms` long, at the given times.
 static void cutGaps(std::vector<float>& x, std::initializer_list<double> at, double ms) {
     std::mt19937 rng(17);
@@ -1093,6 +1137,7 @@ int main() {
     classic_retune_law();
     classic_vibrato_passthrough();
     classic_ignore_vibrato_follows_legato_steps();
+    classic_ignore_vibrato_survives_wide_offcentre_vibrato();
     classic_short_dropouts_keep_the_note();
     classic_hard_vibrato_flips();
     classic_flex_leaves_far_notes();

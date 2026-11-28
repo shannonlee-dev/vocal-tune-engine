@@ -375,7 +375,13 @@ private:
         // change (a legato step): the centre restarts there instead of crawling across at
         // 3 Hz while the correction drags the voice back to the old note. The 2 ms ignore
         // the first, rough estimate after a re-acquisition and momentary octave slips.
-        far_ = note_ != kNoNote && std::fabs(c - 100.0 * note_) > kNoteChangeCents ? far_ + kHop : 0;
+        // It must also be far from the vibrato centre: wide (+-60c) vibrato sung off the
+        // note swings past 75c from it every half cycle without leaving the centre, and
+        // restarting there flipped the note each half cycle and dragged the centre sharp.
+        far_ = note_ != kNoNote && std::fabs(c - 100.0 * note_) > kNoteChangeCents &&
+                       std::fabs(c - centre2_) > kNoteChangeCents
+                   ? far_ + kHop
+                   : 0;
         if (far_ >= farN_) centre1_ = centre2_ = c;
         centre1_ += centreA_ * (c - centre1_);
         centre2_ += centreA_ * (centre1_ - centre2_);
