@@ -1,9 +1,14 @@
-// Live tuner selection (VER1 HardTune / Classic) with a click-free switch.
+// Live tuner selection (VER1 HardTune / Classic / mode3 VocalChain) with a click-free
+// switch.
 //
 // Only the selected engine runs. select() resets the incoming engine; while a level is
 // on, the outgoing engine keeps running at full weight for the incoming engine's
 // latency() and is then crossfaded into it over 5 ms. With tuning off the output is not
 // heard, so a switch needs no fade.
+//
+// The mode3 chain (engine 2) is reset with resetKeepLevel(): its AutoLevel keeps the gain
+// it had converged to when the chain last ran, so coming back to mode3 does not restart
+// the leveler from 0 dB (it takes seconds to converge).
 //
 // Real-time safe: the fade buffer is allocated in the constructor; reset() only clears.
 #pragma once
@@ -16,11 +21,13 @@
 
 #include "dsp/classic_tune.h"
 #include "dsp/hard_tune.h"
+#include "dsp/vocal_chain.h"
 
 namespace ta {
 
 class EngineSwitch {
 public:
+    // Engines 0 and 1 only (select(2) is ignored).
     EngineSwitch(HardTune& hard, ClassicTune& classic, double rate, std::size_t maxFrames)
         : hard_(hard),
           classic_(classic),
@@ -28,12 +35,19 @@ public:
           pos_(fadeLen_),
           fade_(std::max<std::size_t>(1, maxFrames), 0.0f) {}
 
+    EngineSwitch(HardTune& hard, ClassicTune& classic, VocalChain& chain, double rate, std::size_t maxFrames)
+        : EngineSwitch(hard, classic, rate, maxFrames) {
+        chain_ = &chain;
+    }
+
     int engine() const { return engine_; }
 
-    // 0 = HardTune, 1 = ClassicTune; other values and the current engine are ignored.
+    // 0 = HardTune, 1 = ClassicTune, 2 = VocalChain (if given); other values and the
+    // current engine are ignored.
     void select(int engine) {
-        if ((engine != 0 && engine != 1) || engine == engine_) return;
-        if (engine == 1) classic_.reset();
+        if (engine < 0 || engine > (chain_ ? 2 : 1) || engine == engine_) return;
+        if (engine == 2) chain_->resetKeepLevel();
+        else if (engine == 1) classic_.reset();
         else hard_.reset();
         from_ = engine_;
         engine_ = engine;
@@ -67,18 +81,26 @@ public:
         }
     }
 
-    std::int64_t latency() const { return engine_ == 1 ? classic_.latency() : hard_.latency(); }
-    int keyTonic() const { return engine_ == 1 ? classic_.keyTonic() : hard_.keyTonic(); }
-    const TuneState& state() const { return engine_ == 1 ? classic_.state() : hard_.state(); }
+    std::int64_t latency() const {
+        return engine_ == 2 ? chain_->latency() : engine_ == 1 ? classic_.latency() : hard_.latency();
+    }
+    int keyTonic() const {
+        return engine_ == 2 ? chain_->keyTonic() : engine_ == 1 ? classic_.keyTonic() : hard_.keyTonic();
+    }
+    const TuneState& state() const {
+        return engine_ == 2 ? chain_->state() : engine_ == 1 ? classic_.state() : hard_.state();
+    }
 
 private:
     void run(int engine, const float* x, float* y, std::size_t n) {
-        if (engine == 1) classic_.process(x, y, n);
+        if (engine == 2) chain_->process(x, y, n);
+        else if (engine == 1) classic_.process(x, y, n);
         else hard_.process(x, y, n);
     }
 
     HardTune& hard_;
     ClassicTune& classic_;
+    VocalChain* chain_ = nullptr;
     int engine_ = 0, from_ = 0;
     std::int64_t fadeLen_, pos_;
     std::vector<float> fade_;

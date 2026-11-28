@@ -5,12 +5,14 @@
 #include <cstdio>
 #include <functional>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "api/ta_autotune.h"
 #include "dsp/classic_tune.h"
 #include "dsp/cycle_shifter.h"
 #include "dsp/engine_switch.h"
+#include "dsp/vocal_chain.h"
 #include "pitch/yin.h"
 
 static int failures = 0;
@@ -755,7 +757,6 @@ static bool sameState(ta_tuner* t, const ta::TuneState& s) {
 }
 
 static void api_engine_switch() {
-    CHECK(ta_version() == 6);
     const auto x = apiSignal();
     for (int lowLatency : {0, 1}) {
         for (bool i16 : {false, true}) {
@@ -818,6 +819,108 @@ static void api_engine_switch() {
     std::printf("  C API v6: engine 0 == HardTune, engine 1 == ClassicTune (f32/i16, live/offline, switching)\n");
 }
 
+
+// C API v7: engine 2 is exactly VocalChain (mode3) at the level set by ta_set_level; the
+// level does not touch engines 0 and 1.
+static void api_engine2() {
+    CHECK(ta_version() == 7);
+    const auto x = apiSignal();
+    for (int lowLatency : {0, 1}) {
+        for (bool i16 : {false, true}) {
+            for (int level : {1, 2}) {
+                for (int tonic : {-1, 9}) {
+                    const bool hint = tonic == 9;
+                    ta_tuner* t = ta_create_ex(kRate, lowLatency);
+                    ta_set_engine(t, 2);
+                    ta_set_level(t, level);
+                    ta_set_key(t, tonic, 1);
+                    if (hint) ta_set_level_hint(t, -27.5f);
+                    ta::VocalChain v(kRate);
+                    v.setLevel(level);
+                    v.setKey(tonic, true);
+                    if (hint) v.setLevelHint(-27.5f);
+                    CHECK(ta_latency(t) == v.latency());
+                    CHECK(ta_latency(t) == 59);
+                    CHECK(ta_key(t) == v.keyTonic());
+                    const auto a = apiRun(t, x, i16);
+                    const auto b = directRun(v, x, i16);
+                    const std::size_t d = firstDiff(a, b);
+                    if (d != a.size())
+                        std::printf("  engine 2 (ll %d, i16 %d, level %d, key %d) differs at %zu\n", lowLatency, i16, level, tonic, d);
+                    CHECK(d == a.size());
+                    CHECK(sameState(t, v.state()));
+                    CHECK(ta_key(t) == v.keyTonic());
+                    ta_destroy(t);
+                }
+            }
+        }
+    }
+    // The default level of engine 2 is ON; a level set before the switch is kept; unknown
+    // levels are ignored.
+    {
+        ta_tuner* t = ta_create(kRate);
+        ta_set_engine(t, 2);
+        ta::VocalChain on(kRate);
+        on.setLevel(1);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(on, x, false)) == x.size());
+        ta_destroy(t);
+        t = ta_create(kRate);
+        ta_set_level(t, 2);
+        ta_set_level(t, 7);
+        ta_set_level(t, -1);
+        ta_set_engine(t, 2);
+        ta::VocalChain max(kRate);
+        max.setLevel(2);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(max, x, false)) == x.size());
+        ta_destroy(t);
+    }
+    // ta_set_level and ta_set_level_hint leave engines 0 and 1 exactly as before.
+    {
+        const ta_classic_params cp{35, 30, 30, 12, 0.10f, 1};
+        ta_tuner* t = ta_create(kRate);
+        ta_set_level(t, 2);
+        ta_set_level_hint(t, -30.0f);
+        ta::HardTune h(kRate, true);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(h, x, false)) == x.size());
+        ta_destroy(t);
+        t = ta_create(kRate);
+        ta_set_engine(t, 1);
+        ta_set_classic(t, &cp);
+        ta_set_level(t, 2);
+        ta_set_level_hint(t, -30.0f);
+        ta::ClassicTune c(kRate);
+        c.setParams(classic(35, 30, 30, 12, true));
+        CHECK(firstDiff(apiRun(t, x, false), directRun(c, x, false)) == x.size());
+        ta_destroy(t);
+    }
+    // Switching into engine 2 on a used tuner starts the chain from a reset state, and
+    // ta_reset resets it too (the level hint is cleared; the level is kept).
+    {
+        ta_tuner* t = ta_create(kRate);
+        ta_set_engine(t, 2);
+        ta_set_level(t, 2);
+        ta_set_level_hint(t, -30.0f);
+        apiRun(t, x, false);
+        ta_set_engine(t, 1);
+        apiRun(t, x, false);
+        ta_set_engine(t, 2);
+        ta::VocalChain v(kRate);
+        v.setLevel(2);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(v, x, false)) == x.size());
+        ta_reset(t);
+        ta::VocalChain w(kRate);
+        w.setLevel(2);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(w, x, false)) == x.size());
+        CHECK(ta_latency(t) == 59);
+        ta_set_engine(t, 0);
+        ta::HardTune h(kRate, true);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(h, x, false)) == x.size());
+        CHECK(ta_latency(t) == h.latency());
+        ta_destroy(t);
+    }
+    std::printf("  C API v7: engine 2 == VocalChain (levels, key, hint, f32/i16), engines 0/1 untouched\n");
+}
+
 // ---------------------------------------------------------------------------------------
 // Live engine switch (EngineSwitch, used by the WASAPI engine).
 
@@ -871,6 +974,114 @@ static void engine_switch_crossfades_without_dropout() {
     }
 }
 
+
+// Same with the mode3 chain as engine 2. The chain is much louder than the bare tuners
+// (AutoLevel + make-up), so steps are measured against the larger of the two engines' own
+// steady output steps, and the RMS dip against the quieter engine's steady level.
+static void switchRun3(double hz, int fromEngine, int toEngine, double& minRms, double& stepRatio) {
+    const auto x = tone(hz, 1.5);
+    ta::HardTune h(kRate, true);
+    ta::ClassicTune c(kRate);
+    ta::VocalChain v(kRate);
+    ta::EngineSwitch sw(h, c, v, kRate, 16384);
+    sw.select(fromEngine);
+    std::vector<float> y(x.size());
+    const std::size_t block = 144, at = 333 * block;
+    for (std::size_t i = 0; i < x.size(); i += block) {
+        if (i == at) sw.select(toEngine);
+        CHECK(sw.engine() == (i < at ? fromEngine : toEngine));
+        const std::size_t n = std::min(block, x.size() - i);
+        sw.process(&x[i], &y[i], n, true);
+    }
+    const std::size_t win = 240;
+    double before = 1e9, after = 1e9;
+    for (std::size_t i = at - 9600; i + win <= at - win; i += 48) before = std::min(before, rmsOf(y, i, win));
+    for (std::size_t i = at + 9600; i + win <= y.size(); i += 48) after = std::min(after, rmsOf(y, i, win));
+    minRms = 1e9;
+    for (std::size_t i = at - win; i < at + 4800; i += 48) minRms = std::min(minRms, rmsOf(y, i, win));
+    minRms /= std::min(before, after);
+    double refStep = 0;
+    for (std::size_t i = at - 9600; i < at - win; ++i) refStep = std::max(refStep, (double)std::fabs(y[i] - y[i - 1]));
+    for (std::size_t i = at + 9600; i < y.size(); ++i) refStep = std::max(refStep, (double)std::fabs(y[i] - y[i - 1]));
+    double outStep = 0;
+    for (std::size_t i = at - win; i < at + 4800; ++i) outStep = std::max(outStep, (double)std::fabs(y[i] - y[i - 1]));
+    stepRatio = outStep / refStep;
+}
+
+static void engine_switch_to_and_from_the_chain() {
+    static const char* names[] = {"VER1", "Classic", "mode3"};
+    for (double hz : {220.0, 146.83}) {
+        for (auto [from, to] : {std::pair{1, 2}, std::pair{2, 1}, std::pair{0, 2}, std::pair{2, 0}}) {
+            double minRms = 0, step = 0;
+            switchRun3(hz, from, to, minRms, step);
+            std::printf("  switch %s -> %s at %.0f Hz: lowest 5 ms RMS %.0f%% of the quieter engine, max step %.2f x steady\n",
+                        names[from], names[to], hz, 100 * minRms, step);
+            CHECK(minRms >= 0.5);
+            CHECK(step <= 2.0);
+        }
+    }
+    // The 0 <-> 1 paths through the three-engine switch are the two-engine switch, bit for bit.
+    const auto x = tone(220.0, 1.5);
+    for (int to : {0, 1}) {
+        ta::HardTune h2(kRate, true), h3(kRate, true);
+        ta::ClassicTune c2(kRate), c3(kRate);
+        ta::VocalChain v(kRate);
+        ta::EngineSwitch two(h2, c2, kRate, 16384), three(h3, c3, v, kRate, 16384);
+        two.select(1 - to);
+        three.select(1 - to);
+        std::vector<float> a(x.size()), b(x.size());
+        for (std::size_t i = 0; i < x.size(); i += 144) {
+            if (i == 333 * 144) {
+                two.select(to);
+                three.select(to);
+            }
+            const std::size_t n = std::min<std::size_t>(144, x.size() - i);
+            two.process(&x[i], &a[i], n, true);
+            three.process(&x[i], &b[i], n, true);
+        }
+        CHECK(firstDiff(a, b) == a.size());
+        CHECK(two.latency() == three.latency());
+    }
+}
+
+// A switch back into the chain keeps its AutoLevel gain: the chain does not restart from
+// 0 dB (seconds to converge) every time the user comes back to it.
+static void engine_switch_keeps_the_chain_level() {
+    // A quiet voice (~-38 dBFS RMS) the AutoLevel boosts by ~20 dB: 0.4 s notes with
+    // 0.1 s gaps of -70 dBFS noise (the expander learns the floor in the gaps and opens on
+    // the notes, so the AutoLevel tracks them).
+    auto x = tone(220.0, 11.0, 0.03);
+    std::mt19937 rng(3);
+    std::normal_distribution<float> hiss(0.0f, 3.2e-4f);
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (i % 24000 >= 19200) x[i] = hiss(rng);
+    ta::HardTune h(kRate, true);
+    ta::ClassicTune c(kRate);
+    ta::VocalChain v(kRate);
+    ta::EngineSwitch sw(h, c, v, kRate, 16384);
+    sw.select(2);
+    std::vector<float> y(x.size());
+    const std::size_t block = 160, away = 8 * 48000, back = 10 * 48000;  // on block boundaries
+    double gainBefore = 0;
+    for (std::size_t i = 0; i < x.size(); i += block) {
+        if (i == away) {
+            gainBefore = v.autoLevel().gainDb();
+            sw.select(1);
+        }
+        if (i == back) sw.select(2);
+        CHECK(sw.engine() == (i >= away && i < back ? 1 : 2));
+        const std::size_t n = std::min(block, x.size() - i);
+        sw.process(&x[i], &y[i], n, true);
+    }
+    // The note 0.1-0.4 s after the switch back vs the same part of the last note before.
+    const double before = 20 * std::log10(rmsOf(y, away - 24000 + 4800, 14400));
+    const double after = 20 * std::log10(rmsOf(y, back + 4800, 14400));
+    std::printf("  mode3 -> Classic -> mode3: AutoLevel %.1f dB before, output %.1f dBFS before, %.1f dBFS 0.1-0.4 s after\n",
+                gainBefore, before, after);
+    CHECK(gainBefore > 15.0);
+    CHECK(std::fabs(after - before) <= 3.0);
+}
+
 int main() {
     shifter_ratio_one_is_a_bit_exact_delay();
     shifter_moves_pitch_by_ratio();
@@ -890,7 +1101,10 @@ int main() {
     classic_out_of_range_is_safe();
     classic_steady_correction_never_drops();
     api_engine_switch();
+    api_engine2();
     engine_switch_crossfades_without_dropout();
+    engine_switch_to_and_from_the_chain();
+    engine_switch_keeps_the_chain_level();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all classic tests passed\n");
     return 0;

@@ -247,6 +247,10 @@ public:
         gainDb_ = 0;
     }
 
+    // Like reset(), but keeps the voiced level and the gain it converged to (a live switch
+    // back into the chain continues at the gain it left with).
+    void resetKeepGain() { fast_ = 0; }
+
     // Start from a known voiced RMS (e.g. the first 3 s of a take) instead of 0 dB gain.
     void setHintDb(float voicedRmsDb) {
         const double db = std::isfinite(voicedRmsDb) ? std::clamp<double>(voicedRmsDb, -100.0, 0.0) : kTargetDb;

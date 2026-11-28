@@ -25,6 +25,7 @@
 #include "dsp/drift_compensator.h"
 #include "dsp/engine_switch.h"
 #include "dsp/hard_tune.h"
+#include "dsp/vocal_chain.h"
 #include "dsp/spsc_ring.h"
 
 using Microsoft::WRL::ComPtr;
@@ -447,6 +448,7 @@ struct Engine::Impl {
     // Live tuning: parameters are published atomically, applied on the audio thread.
     std::unique_ptr<HardTune> tuner;       // engine 0 (VER1)
     std::unique_ptr<ClassicTune> classic;  // engine 1
+    std::unique_ptr<VocalChain> chain;     // engine 2 (mode3); level = the tune level
     std::atomic<int> tuneLevel{0}, tuneTonic{-1}, tuneMinor{0}, tuneKeyOut{-1}, tuneEngine{0};
     std::atomic<std::uint32_t> tuneVersion{0};
     std::uint32_t tuneApplied = 0;
@@ -604,6 +606,8 @@ struct Engine::Impl {
         tuner->setStrength(level == 2 ? 1.0f : 0.0f);
         tuner->setKey(tonic, minor);
         classic->setKey(tonic, minor);
+        chain->setLevel(level);  // 0 = off, 1 = ON, 2 = MAX (parameters only)
+        chain->setKey(tonic, minor);
         engines->select(tuneEngine.load(std::memory_order_relaxed));
     }
 
@@ -672,7 +676,9 @@ bool Engine::start(const EngineConfig& cfg, std::string& error) {
     m.measure = cfg.measure;
     m.tuner = cfg.tuner ? std::make_unique<HardTune>(static_cast<double>(m.in.info.rate), true) : nullptr;
     m.classic = cfg.tuner ? std::make_unique<ClassicTune>(static_cast<double>(m.in.info.rate)) : nullptr;
-    m.engines = cfg.tuner ? std::make_unique<EngineSwitch>(*m.tuner, *m.classic, static_cast<double>(m.in.info.rate), kMaxFrames)
+    m.chain = cfg.tuner ? std::make_unique<VocalChain>(static_cast<double>(m.in.info.rate)) : nullptr;
+    m.engines = cfg.tuner ? std::make_unique<EngineSwitch>(*m.tuner, *m.classic, *m.chain, static_cast<double>(m.in.info.rate),
+                                                           kMaxFrames)
                           : nullptr;
     m.tap = std::make_unique<SpscRing>(kRate * 4);  // 4 s of slack for the recorder thread
     m.gain.store(cfg.gain);
@@ -724,7 +730,7 @@ void Engine::setTune(int level, int tonic, bool minor) {
 
 void Engine::setEngine(int engine) {
     auto& m = *impl_;
-    m.tuneEngine.store(engine == 1 ? 1 : 0, std::memory_order_relaxed);
+    m.tuneEngine.store(engine == 1 || engine == 2 ? engine : 0, std::memory_order_relaxed);
     m.tuneVersion.fetch_add(1, std::memory_order_release);
 }
 
@@ -739,7 +745,8 @@ void Engine::setClassic(const ClassicParams& params) {
 std::int64_t Engine::tunerLatencyFrames() const {
     const auto& m = *impl_;
     if (!m.tuner) return 0;
-    return m.tuneEngine.load(std::memory_order_relaxed) == 1 ? m.classic->latency() : m.tuner->latency();
+    const int engine = m.tuneEngine.load(std::memory_order_relaxed);
+    return engine == 2 ? m.chain->latency() : engine == 1 ? m.classic->latency() : m.tuner->latency();
 }
 void Engine::pitch(float& detectedHz, float& targetHz, float& confidence) const {
     detectedHz = impl_->pitchDetected.load(std::memory_order_relaxed);

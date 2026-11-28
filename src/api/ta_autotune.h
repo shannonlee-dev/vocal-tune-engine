@@ -36,9 +36,10 @@ TA_API void ta_process_f32(ta_tuner* t, const float* in, float* out, int32_t fra
 TA_API void ta_state(const ta_tuner* t, float* detected_hz, float* target_hz, float* confidence);
 
 /* ---- Engine selection (version >= 6) ---------------------------------------------
- * 0 = VER1 hard tune (default; unchanged), 1 = Classic (Auto-Tune style retune).
+ * 0 = VER1 hard tune (default; unchanged), 1 = Classic (Auto-Tune style retune),
+ * 2 = mode3 vocal chain (version >= 7, see below).
  * ta_process_*, ta_latency, ta_state and ta_key follow the selected engine; ta_set_key
- * applies to both; ta_set_strength only affects engine 0 (Classic uses its parameters).
+ * applies to all; ta_set_strength only affects engine 0 (Classic uses its parameters).
  * Selecting a different engine starts it from a reset state. Unknown values are ignored. */
 typedef struct ta_classic_params {
     float retune_ms;        /* retune speed time constant, 0 = instant */
@@ -51,8 +52,22 @@ typedef struct ta_classic_params {
 TA_API void ta_set_engine(ta_tuner* t, int32_t engine);
 TA_API void ta_set_classic(ta_tuner* t, const ta_classic_params* p);  /* NULL is ignored */
 
+/* ---- mode3 vocal chain (version >= 7) --------------------------------------------
+ * Engine 2 = mode3: cleanup -> AutoLevel -> Classic tune -> EQ / de-ess / compressors /
+ * saturation -> reverb (+ delay at MAX) -> limiter, presets fixed in the library
+ * (ta_set_classic and ta_set_strength do not affect it). Latency 59 frames at 48 kHz.
+ * Its output can be longer than its input: feed zeros after a take to let the reverb
+ * and delay ring out. ta_set_engine(t, 2) and ta_reset start the chain from a reset
+ * state, which also clears the level hint.
+ * ta_set_level: 1 = ON (default), 2 = MAX, 0 = off (input delayed by the latency); other
+ * values are ignored. Only engine 2 uses it; engines 0 and 1 are unaffected.
+ * ta_set_level_hint: start the chain's AutoLevel from the voiced RMS (dBFS) of the take
+ * (e.g. its first 3 s) instead of 0 dB gain; call it after ta_set_engine / ta_reset. */
+TA_API void ta_set_level(ta_tuner* t, int32_t level);
+TA_API void ta_set_level_hint(ta_tuner* t, float voiced_rms_dbfs);
+
 /* ---- Native low-latency monitor (Windows WASAPI), version >= 4 -------------------
- * Mic -> (tuner of the selected engine, VER1 or Classic) -> headphones in one MMCSS audio
+ * Mic -> (tuner of the selected engine: VER1, Classic or mode3) -> headphones in one MMCSS audio
  * thread. Devices are chosen by endpoint friendly name (UTF-8, as Windows shows it;
  * NULL/"" = default device).
  * The input tries exclusive mode (smallest buffers) and falls back to shared; the
@@ -71,9 +86,12 @@ TA_API void ta_monitor_stop(void);
 TA_API int32_t ta_monitor_running(void);
 TA_API void ta_monitor_set_gain(float gain);
 TA_API void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor);
-/* Version >= 6: engine of the running monitor (0 = VER1, 1 = Classic) and Classic
- * parameters. While a level is on, a switch keeps the outgoing engine at full weight for
- * the incoming engine's latency, then crossfades into it over 5 ms. Like
+/* Version >= 6: engine of the running monitor (0 = VER1, 1 = Classic, 2 = mode3 from
+ * version 7) and Classic parameters. For mode3 the level of ta_monitor_set_tune picks
+ * ON (1) / MAX (2); a switch back into mode3 keeps the chain's AutoLevel gain from the
+ * last time it ran (a fresh monitor starts it at 0 dB). While a level is on, a switch
+ * keeps the outgoing engine at full weight for the incoming engine's latency, then
+ * crossfades into it over 5 ms. Like
  * ta_monitor_set_tune they act on the running monitor only - call them again after
  * ta_monitor_start. Level 0 stays dry whatever the engine (a switch needs no fade);
  * ta_monitor_pitch/ta_monitor_key report the selected engine. */

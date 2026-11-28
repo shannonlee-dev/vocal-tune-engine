@@ -50,7 +50,7 @@ struct EngineConfig {
     std::uint32_t safetyFrames = 0;   // extra FIFO cushion beyond one capture period
     float gain = 0.0f;                // starts muted; caller must opt in
     bool measure = false;             // emit clicks and time their round trip
-    bool tuner = false;               // run the live tuners (HardTune / ClassicTune, see setEngine)
+    bool tuner = false;               // run the live tuners (HardTune / ClassicTune / VocalChain, see setEngine)
 };
 
 struct LiveStats {
@@ -77,12 +77,14 @@ public:
     std::uint32_t fifoTarget() const;
     const LiveStats& stats() const;
     void setGain(float g);
-    // Hard-tune on the live path: level 0 = bypass, 1 = ON, 2 = MAX; tonic -1 = auto key.
+    // Tuning on the live path: level 0 = bypass, 1 = ON, 2 = MAX (HardTune strength, the
+    // mode3 chain's preset); tonic -1 = auto key.
     // Lock-free: the audio thread applies the change at its next period.
     void setTune(int level, int tonic, bool minor);
-    // Tuner engine: 0 = HardTune (VER1, default), 1 = ClassicTune. Only the selected
-    // engine runs; a switch resets the new one, holds the old one for the new one's
-    // latency, then crossfades 5 ms (see EngineSwitch). Lock-free like setTune.
+    // Tuner engine: 0 = HardTune (VER1, default), 1 = ClassicTune, 2 = VocalChain (mode3).
+    // Only the selected engine runs; a switch resets the new one (the chain keeps its
+    // AutoLevel gain), holds the old one for the new one's latency, then crossfades 5 ms
+    // (see EngineSwitch). Lock-free like setTune.
     void setEngine(int engine);
     void setClassic(const ClassicParams& params);  // one caller thread at a time
     std::int64_t tunerLatencyFrames() const;       // of the selected engine

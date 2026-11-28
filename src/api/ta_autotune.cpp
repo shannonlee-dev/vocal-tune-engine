@@ -6,20 +6,29 @@
 
 #include "dsp/classic_tune.h"
 #include "dsp/hard_tune.h"
+#include "dsp/vocal_chain.h"
 
 struct ta_tuner {
-    ta_tuner(double rate, bool lowLatency) : tune(rate, lowLatency), classic(rate) {}
+    ta_tuner(double rate, bool lowLatency) : tune(rate, lowLatency), classic(rate), chain(rate) {}
     ta::HardTune tune;       // engine 0 (VER1)
     ta::ClassicTune classic;  // engine 1
+    ta::VocalChain chain;     // engine 2 (mode3), level 1 = ON by default
     int engine = 0;
     float in[1024];
     float out[1024];
 
     void process(const float* x, float* y, std::size_t n) {
-        if (engine == 1) classic.process(x, y, n);
+        if (engine == 2) chain.process(x, y, n);
+        else if (engine == 1) classic.process(x, y, n);
         else tune.process(x, y, n);
     }
-    const ta::TuneState& state() const { return engine == 1 ? classic.state() : tune.state(); }
+    const ta::TuneState& state() const {
+        return engine == 2 ? chain.state() : engine == 1 ? classic.state() : tune.state();
+    }
+    std::int64_t latency() const {
+        return engine == 2 ? chain.latency() : engine == 1 ? classic.latency() : tune.latency();
+    }
+    int keyTonic() const { return engine == 2 ? chain.keyTonic() : engine == 1 ? classic.keyTonic() : tune.keyTonic(); }
 };
 
 namespace {
@@ -37,7 +46,7 @@ ta::ClassicParams toClassic(const ta_classic_params& p) {
 
 extern "C" {
 
-int ta_version(void) { return 6; }
+int ta_version(void) { return 7; }
 
 ta_tuner* ta_create(double sample_rate) {
     if (!(sample_rate >= 8000 && sample_rate <= 192000)) return nullptr;
@@ -54,21 +63,32 @@ void ta_reset(ta_tuner* t) {
     if (!t) return;
     t->tune.reset();
     t->classic.reset();
+    t->chain.reset();
 }
-int64_t ta_latency(const ta_tuner* t) { return t ? (t->engine == 1 ? t->classic.latency() : t->tune.latency()) : 0; }
+int64_t ta_latency(const ta_tuner* t) { return t ? t->latency() : 0; }
 void ta_set_strength(ta_tuner* t, float strength) { if (t) t->tune.setStrength(strength); }
 void ta_set_key(ta_tuner* t, int32_t tonic, int32_t minor) {
     if (!t) return;
     t->tune.setKey(tonic, minor != 0);
     t->classic.setKey(tonic, minor != 0);
+    t->chain.setKey(tonic, minor != 0);
 }
-int32_t ta_key(const ta_tuner* t) { return t ? (t->engine == 1 ? t->classic.keyTonic() : t->tune.keyTonic()) : -1; }
+int32_t ta_key(const ta_tuner* t) { return t ? t->keyTonic() : -1; }
 
 void ta_set_engine(ta_tuner* t, int32_t engine) {
-    if (!t || (engine != 0 && engine != 1) || engine == t->engine) return;
+    if (!t || engine < 0 || engine > 2 || engine == t->engine) return;
     t->engine = engine;
-    if (engine == 1) t->classic.reset();
+    if (engine == 2) t->chain.reset();
+    else if (engine == 1) t->classic.reset();
     else t->tune.reset();
+}
+
+void ta_set_level(ta_tuner* t, int32_t level) {
+    if (t && level >= 0 && level <= 2) t->chain.setLevel(level);
+}
+
+void ta_set_level_hint(ta_tuner* t, float voiced_rms_dbfs) {
+    if (t) t->chain.setLevelHint(voiced_rms_dbfs);
 }
 
 void ta_set_classic(ta_tuner* t, const ta_classic_params* p) {
@@ -188,7 +208,7 @@ void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor) {
 
 void ta_monitor_set_engine(int32_t engine) {
     std::lock_guard<std::mutex> lock(g_lock);
-    if (g_engine && (engine == 0 || engine == 1)) g_engine->setEngine(engine);
+    if (g_engine && engine >= 0 && engine <= 2) g_engine->setEngine(engine);
 }
 
 void ta_monitor_set_classic(const ta_classic_params* p) {

@@ -23,8 +23,9 @@
 // render keeps feeding zeros until the output is quiet).
 //
 // Real-time safe: all buffers are allocated in the constructor; process(), setLevel(),
-// setKey(), setLevelHint() and reset() do not allocate, lock or do I/O. The chain owns
-// blocks with std::vector members, so it is not copyable (a copy would allocate).
+// setKey(), setLevelHint(), reset() and resetKeepLevel() do not allocate, lock or do I/O.
+// The chain owns blocks with std::vector members, so it is not copyable (a copy would
+// allocate).
 //
 // Latency: latency() = ClassicTune (8) + limiter look-ahead (48 at 48 kHz) + the
 // saturator's oversampling group delay (3) = 59 samples at 48 kHz (1.23 ms).
@@ -268,29 +269,17 @@ public:
     void setLevelHint(float voicedRmsDb) { autoLevel_.setHintDb(voicedRmsDb); }
 
     void reset() {
-        cleanup_.reset();
-        expander_.reset();
         autoLevel_.reset();
-        tune_.reset();
-        cut_.reset();
-        shelf_.reset();
-        deessA_.reset();
-        comp_.reset();
-        leveler_.reset();
-        sat_.reset();
-        exciter_.reset();
-        boost_.reset();
-        deessB_.reset();
-        deessSend_.reset();
-        reverb_.reset();
-        delay_.reset();
-        limiter_.reset();
-        std::fill(dry_.begin(), dry_.end(), 0.0f);
-        dryPos_ = 0;
-        duckPow_ = duckDb_ = 0;
-        satIn_ = limIn_ = 0;
-        snap();
-        fresh_ = true;
+        resetBlocks();
+    }
+
+    // reset() except the AutoLevel, which keeps its voiced level and gain: a live switch
+    // back into the chain starts at the level it left with instead of 0 dB (the AutoLevel
+    // takes seconds to converge). Everything else - delay lines, envelopes, the tuner,
+    // the reverb and delay tails - starts clean as after reset().
+    void resetKeepLevel() {
+        autoLevel_.resetKeepGain();
+        resetBlocks();
     }
 
     void process(const float* in, float* out, std::size_t n) {
@@ -314,6 +303,31 @@ public:
     double duckDb() const { return duckDb_; }        // current ducking of the delay return
 
 private:
+    void resetBlocks() {
+        cleanup_.reset();
+        expander_.reset();
+        tune_.reset();
+        cut_.reset();
+        shelf_.reset();
+        deessA_.reset();
+        comp_.reset();
+        leveler_.reset();
+        sat_.reset();
+        exciter_.reset();
+        boost_.reset();
+        deessB_.reset();
+        deessSend_.reset();
+        reverb_.reset();
+        delay_.reset();
+        limiter_.reset();
+        std::fill(dry_.begin(), dry_.end(), 0.0f);
+        dryPos_ = 0;
+        duckPow_ = duckDb_ = 0;
+        satIn_ = limIn_ = 0;
+        snap();
+        fresh_ = true;
+    }
+
     void applyLevel(int level) {
         level_ = level;
         if (level > 0) {
