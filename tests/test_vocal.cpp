@@ -1,12 +1,16 @@
 // mode3 vocal effect blocks (src/dsp/vocal_fx.h): expander, hum filter, de-esser,
-// compressors, auto level, limiter, saturator/exciter and block-size invariance.
+// compressors, auto level, limiter, saturator/exciter and block-size invariance; and the
+// assembled chain (src/dsp/vocal_chain.h): latency, block size, level, tail, tuning, silence.
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <random>
 #include <vector>
 
+#include "dsp/vocal_chain.h"
 #include "dsp/vocal_fx.h"
+#include "pitch/yin.h"
 
 static int failures = 0;
 #define CHECK(cond)                                                     \
@@ -370,6 +374,235 @@ static void blocks_are_block_size_invariant() {
     CHECK(allFinite(outs[0]));
 }
 
+// ---------------------------------------------------------------------------------------
+// Assembled chain (ta::VocalChain).
+
+// Synthetic singing: syllables of a harmonic voice (12 harmonics, 1/k, light 5.5 Hz
+// vibrato) on a few notes, 0.3-0.7 s long with 20 ms attack / 80 ms release and levels
+// over 6 dB, some starting with an 80 ms "s" (band-passed noise around 6.7 kHz), gaps of
+// 80-230 ms, room noise 60 dB under the peak throughout. Scaled to the given peak.
+static std::vector<float> song(double peakDbfs, double seconds, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::normal_distribution<double> g(0.0, 1.0);
+    const double notes[] = {196.0, 220.0, 246.94, 261.63, 293.66, 329.63};
+    std::vector<double> y(at(seconds), 0.0);
+    ta::fx::Biquad sibBand = ta::fx::Biquad::bandpass(kRate, 6700.0, 1.5);
+    std::size_t pos = at(0.3);
+    double phase = 0;
+    while (pos < y.size()) {
+        const double hz = notes[rng() % 6];
+        const double amp = std::pow(10.0, -6.0 * u(rng) / 20.0);
+        if (u(rng) < 0.4) {  // sibilant consonant before the vowel
+            const std::size_t n = at(0.08);
+            for (std::size_t i = 0; i < n && pos < y.size(); ++i, ++pos) {
+                const double env = std::min(1.0, std::min(i, n - i) / (double)at(0.01));
+                y[pos] += 1.2 * amp * env * sibBand.run(g(rng));
+            }
+        }
+        const std::size_t len = at(0.3 + 0.4 * u(rng));
+        for (std::size_t i = 0; i < len && pos < y.size(); ++i, ++pos) {
+            const double t = static_cast<double>(i) / kRate;
+            const double env = std::min(1.0, i / (double)at(0.02)) * std::min(1.0, (len - i) / (double)at(0.08));
+            double s = 0;
+            for (int k = 1; k <= 12; ++k) s += std::sin(k * phase) / k;
+            y[pos] += amp * env * s;
+            phase += 2 * kPi * hz * std::pow(2.0, 15.0 / 1200.0 * std::sin(2 * kPi * 5.5 * t)) / kRate;
+        }
+        pos += at(0.08 + 0.15 * u(rng));
+    }
+    double peak = 0;
+    for (auto& v : y) {
+        v += 0.002 * g(rng);  // room noise (~-60 dB re the peak)
+        peak = std::max(peak, std::fabs(v));
+    }
+    const double scale = std::pow(10.0, peakDbfs / 20.0) / peak;
+    std::vector<float> x(y.size());
+    for (std::size_t i = 0; i < y.size(); ++i) x[i] = static_cast<float>(y[i] * scale);
+    return x;
+}
+
+static std::vector<float> runChain(int level, const std::vector<float>& x, std::size_t block = 480) {
+    ta::VocalChain c(kRate);
+    c.setLevel(level);
+    std::vector<float> y(x.size());
+    for (std::size_t i = 0; i < x.size(); i += block) c.process(&x[i], &y[i], std::min(block, x.size() - i));
+    return y;
+}
+
+// Integrated loudness (ITU-R BS.1770-4 at 48 kHz: K-weighting, 400 ms blocks with 75 %
+// overlap, absolute gate -70 LUFS, relative gate -10 LU).
+static double lufs(const std::vector<float>& x, std::size_t from, std::size_t to) {
+    ta::fx::Biquad shelf, hp;
+    shelf.b0 = 1.53512485958697, shelf.b1 = -2.69169618940638, shelf.b2 = 1.19839281085285;
+    shelf.a1 = -1.69065929318241, shelf.a2 = 0.73248077421585;
+    hp.b0 = 1, hp.b1 = -2, hp.b2 = 1, hp.a1 = -1.99004745483398, hp.a2 = 0.99007225036621;
+    std::vector<double> k(to - from);
+    for (std::size_t i = from; i < to; ++i) {
+        const double v = hp.run(shelf.run(x[i]));
+        k[i - from] = v * v;
+    }
+    std::vector<double> blocks;
+    for (std::size_t b = 0; b + at(0.4) <= k.size(); b += at(0.1)) {
+        double s = 0;
+        for (std::size_t i = b; i < b + at(0.4); ++i) s += k[i];
+        blocks.push_back(s / static_cast<double>(at(0.4)));
+    }
+    auto gated = [&](double gateLufs) {
+        double s = 0;
+        int n = 0;
+        for (double p : blocks)
+            if (-0.691 + 10 * std::log10(p + 1e-30) > gateLufs) s += p, ++n;
+        return n ? s / n : 1e-30;
+    };
+    const double rel = -0.691 + 10 * std::log10(gated(-70.0)) - 10.0;
+    return -0.691 + 10 * std::log10(gated(rel));
+}
+
+static double centsOff(double hz, double ref) { return 1200.0 * std::log2(hz / ref); }
+
+static void chain_latency_budget() {
+    ta::VocalChain c(kRate);
+    const auto L = c.latency();
+    std::printf("  latency() %lld samples (%.3f ms)\n", static_cast<long long>(L), 1000.0 * L / kRate);
+    CHECK(L >= 8 + 48 && L <= 72);
+
+    // Level 0: the input delayed by exactly latency(), bit for bit.
+    auto x = song(-6.0, 1.0, 11);
+    auto y0 = runChain(0, x, 37);
+    std::size_t bad = 0;
+    for (std::size_t n = 0; n < x.size(); ++n) bad += y0[n] != (n >= static_cast<std::size_t>(L) ? x[n - L] : 0.0f);
+    std::printf("  level 0: %zu samples differ from the input delayed by latency()\n", bad);
+    CHECK(bad == 0);
+
+    // The processed path lines up with that delay: cross-correlation peak of input and ON
+    // output on broadband noise (the tuner passes unvoiced sound as a plain delay).
+    auto nx = noise(1.0, -20.0, 5);
+    auto ny = runChain(1, nx);
+    long best = 0;
+    double bestR = -1e300;
+    for (long lag = 0; lag <= 200; ++lag) {
+        double r = 0;
+        for (std::size_t n = at(0.3); n < nx.size(); ++n) r += static_cast<double>(nx[n - lag]) * ny[n];
+        if (r > bestR) bestR = r, best = lag;
+    }
+    std::printf("  ON output vs input: cross-correlation peak at %ld samples\n", best);
+    CHECK(std::labs(best - static_cast<long>(L)) <= 2);
+}
+
+static void chain_block_size_invariant() {
+    auto x = song(-6.0, 4.0, 21);
+    for (int level : {1, 2}) {
+        auto ref = runChain(level, x, 1);
+        std::printf("  %s:", level == 1 ? "ON" : "MAX");
+        for (std::size_t block : {std::size_t{37}, std::size_t{144}, std::size_t{480}, std::size_t{65536}}) {
+            auto y = runChain(level, x, block);
+            std::size_t diff = 0;
+            for (std::size_t i = 0; i < x.size(); ++i) diff += y[i] != ref[i];
+            std::printf(" block %zu differs at %zu;", block, diff);
+            CHECK(diff == 0);
+        }
+        std::printf(" peak %.3f\n", peakAbs(ref));
+        CHECK(allFinite(ref));
+    }
+}
+
+static void chain_levels_match_across_gain() {
+    for (int level : {1, 2}) {
+        const auto quiet = song(-30.0, 10.0, 31), loud = song(-6.0, 10.0, 31);
+        const auto yq = runChain(level, quiet), yl = runChain(level, loud);
+        const double rq = rmsDb(yq, at(4.0), yq.size()), rl = rmsDb(yl, at(4.0), yl.size());
+        const double pq = 20 * std::log10(peakAbs(yq)), pl = 20 * std::log10(peakAbs(yl));
+        const double lq = lufs(yq, at(4.0), yq.size()), ll = lufs(yl, at(4.0), yl.size());
+        std::printf("  %s: -30 dBFS peak in -> RMS %.2f dBFS, %.2f LUFS, peak %.2f dBFS; -6 dBFS peak in -> RMS %.2f dBFS, %.2f LUFS, peak %.2f dBFS; diff %.2f dB\n",
+                    level == 1 ? "ON" : "MAX", rq, lq, pq, rl, ll, pl, std::fabs(rq - rl));
+        CHECK(std::fabs(rq - rl) <= 4.0);
+        CHECK(pq <= -1.0 && pl <= -1.0);
+        CHECK(std::fabs(ll + 16.0) <= 3.0);  // make-up: vocal alone near -16 LUFS
+    }
+}
+
+static void chain_reverb_tail_decays() {
+    for (int level : {1, 2}) {
+        auto x = voice(220.0, 0.5, -18.0);
+        const std::size_t end = x.size();
+        append(x, std::vector<float>(at(3.0), 0.0f));
+        const auto y = runChain(level, x);
+        const double at200 = rmsDb(y, end + at(0.2), end + at(0.25));
+        std::size_t below = y.size();  // first 50 ms window from which on the RMS stays under -60 dBFS
+        for (std::size_t w = y.size() - at(0.05); w >= end; w -= at(0.01)) {
+            if (rmsDb(y, w, w + at(0.05)) > -60.0) break;
+            below = w;
+        }
+        const double after2 = 20 * std::log10(peakAbs(y, end + at(2.0)) + 1e-30);
+        std::printf("  %s: tail 200 ms after the tone %.2f dBFS; under -60 dBFS RMS from %.3f s; peak after 2 s %.2f dBFS\n",
+                    level == 1 ? "ON" : "MAX", at200, (below - end) / kRate, after2);
+        CHECK(at200 > -50.0);
+        CHECK(after2 < -60.0);
+        CHECK(allFinite(y));
+    }
+    // MAX: the 250 ms delay repeats. A short broadband burst, then the output's
+    // autocorrelation over 100-400 ms lags peaks at the delay time.
+    for (int level : {1, 2}) {
+        auto x = noise(0.04, -12.0, 9);
+        append(x, std::vector<float>(at(1.5), 0.0f));
+        const auto y = runChain(level, x);
+        long best = 0;
+        double bestR = -1e300, r0 = 0;
+        for (const float v : y) r0 += static_cast<double>(v) * v;
+        for (long lag = static_cast<long>(at(0.1)); lag <= static_cast<long>(at(0.4)); ++lag) {
+            double r = 0;
+            for (std::size_t n = lag; n < y.size(); ++n) r += static_cast<double>(y[n - lag]) * y[n];
+            if (r > bestR) bestR = r, best = lag;
+        }
+        std::printf("  %s burst: autocorrelation peak over 100-400 ms at %.2f ms (normalised %.3f)\n",
+                    level == 1 ? "ON" : "MAX", 1000.0 * best / kRate, bestR / r0);
+        if (level == 2) CHECK(std::fabs(1000.0 * best / kRate - 250.0) <= 2.0);
+    }
+}
+
+static void chain_tunes_pitch() {
+    const double target = 220.0, sung = target * std::pow(2.0, -30.0 / 1200.0);
+    for (int level : {1, 2}) {
+        auto x = voice(sung, 2.5, -18.0);
+        const auto y = runChain(level, x);
+        ta::Yin yin(2048, 40, 1200, 0.1f);
+        double worst = 0;
+        int n = 0;
+        for (std::size_t s = at(0.5); s + yin.span() <= y.size(); s += at(0.1), ++n) {
+            const auto e = yin.estimate(&y[s], 0.5f, 0.0f);
+            const double c = e.voiced ? centsOff(kRate / e.periodSamples, target) : 1e9;
+            worst = std::max(worst, std::fabs(c));
+        }
+        std::printf("  %s: input %+.1f c, output worst %.2f c from the target over %d windows after 0.5 s\n",
+                    level == 1 ? "ON" : "MAX", centsOff(sung, target), worst, n);
+        CHECK(worst <= 10.0);
+    }
+}
+
+static void chain_silence_stays_silent() {
+    for (int level : {0, 1, 2}) {
+        const auto y = runChain(level, std::vector<float>(at(3.0), 0.0f));
+        std::printf("  level %d, digital silence: max |out| %.3g\n", level, peakAbs(y));
+        CHECK(peakAbs(y) == 0.0 || 20 * std::log10(peakAbs(y)) < -90.0);
+        CHECK(allFinite(y));
+    }
+    // After singing: the tails die away to (near) zero, never denormal or NaN.
+    for (int level : {1, 2}) {
+        auto x = song(-6.0, 2.0, 41);
+        append(x, std::vector<float>(at(8.0), 0.0f));
+        const auto y = runChain(level, x);
+        std::size_t denormal = 0;
+        for (float v : y) denormal += v != 0.0f && std::fabs(v) < FLT_MIN;
+        const double last = peakAbs(y, y.size() - at(2.0));
+        std::printf("  %s, song then 8 s silence: max |out| over the last 2 s %.3g, denormal outputs %zu\n",
+                    level == 1 ? "ON" : "MAX", last, denormal);
+        CHECK(last == 0.0 || 20 * std::log10(last) < -90.0);
+        CHECK(denormal == 0);
+        CHECK(allFinite(y));
+    }
+}
+
 int main() {
     std::printf("expander_reduces_noise_without_pumping\n");
     expander_reduces_noise_without_pumping();
@@ -389,6 +622,18 @@ int main() {
     additive_eq_stops_boosting_above_15khz();
     std::printf("blocks_are_block_size_invariant\n");
     blocks_are_block_size_invariant();
+    std::printf("chain_latency_budget\n");
+    chain_latency_budget();
+    std::printf("chain_block_size_invariant\n");
+    chain_block_size_invariant();
+    std::printf("chain_levels_match_across_gain\n");
+    chain_levels_match_across_gain();
+    std::printf("chain_reverb_tail_decays\n");
+    chain_reverb_tail_decays();
+    std::printf("chain_tunes_pitch\n");
+    chain_tunes_pitch();
+    std::printf("chain_silence_stays_silent\n");
+    chain_silence_stays_silent();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all vocal tests passed\n");
     return 0;

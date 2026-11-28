@@ -226,12 +226,14 @@ private:
 
 // ---------------------------------------------------------------------------------------
 // Slow automatic level (vocal rider) between the expander and the tuner: brings the voiced
-// RMS to -18 dBFS within +-12 dB. Voiced level: 200 ms RMS, updated only while voiced;
+// RMS to -18 dBFS, boosting up to +24 dB and cutting up to -12 dB (the spec's +-12 dB
+// cannot bring a -30 dBFS-peak take - voiced RMS ~-42 dBFS, a quiet dynamic mic - near a
+// -6 dBFS-peak one; the chain test needs +23 dB). Voiced level: 200 ms RMS, updated only while voiced;
 // gain follows the needed gain with a 2.5 s time constant (12 dB step within 2 dB in ~4.5 s).
 // Frozen while the input is below -60 dBFS (5 ms RMS) or the caller says so (expander closed).
 class AutoLevel {
 public:
-    static constexpr double kTargetDb = -18.0, kRangeDb = 12.0, kSilenceDb = -60.0;
+    static constexpr double kTargetDb = -18.0, kMaxBoostDb = 24.0, kMaxCutDb = 12.0, kSilenceDb = -60.0;
 
     explicit AutoLevel(double rate)
         : aFast_(tauCoef(rate, 0.005)), aLevel_(tauCoef(rate, 0.200)), aGain_(tauCoef(rate, 2.5)),
@@ -249,7 +251,7 @@ public:
     void setHintDb(float voicedRmsDb) {
         const double db = std::isfinite(voicedRmsDb) ? std::clamp<double>(voicedRmsDb, -100.0, 0.0) : kTargetDb;
         levelPow_ = std::pow(10.0, db / 10.0);
-        gainDb_ = std::clamp(kTargetDb - db, -kRangeDb, kRangeDb);
+        gainDb_ = std::clamp(kTargetDb - db, -kMaxCutDb, kMaxBoostDb);
     }
 
     float tick(float x, bool freeze = false) {
@@ -257,7 +259,7 @@ public:
         fast_ = follow(fast_, p, aFast_);
         if (!freeze && fast_ > silencePow_) {
             levelPow_ = follow(levelPow_, p, aLevel_);
-            const double target = std::clamp(kTargetDb - powToDb(levelPow_), -kRangeDb, kRangeDb);
+            const double target = std::clamp(kTargetDb - powToDb(levelPow_), -kMaxCutDb, kMaxBoostDb);
             gainDb_ = follow(gainDb_, target, aGain_);
         }
         return static_cast<float>(x * dbToGain(gainDb_));
@@ -392,8 +394,9 @@ private:
 
 // ---------------------------------------------------------------------------------------
 // Block 9: LA-2A-style leveler. 10 ms RMS detector, ~3:1 with a 10 dB soft knee. The
-// threshold is set so a -20 dBFS RMS input (a -18 dBFS voice after the 1176) gets
-// `targetGrDb` of reduction (ON 3, MAX 5).
+// threshold is set so an input at `refDb` RMS gets `targetGrDb` of reduction (ON 3, MAX 5).
+// The default -20 dBFS is a -18 dBFS voice after the 1176 alone; VocalChain passes the
+// level its voice reaches the leveler at (after the subtractive EQ as well).
 // Two-stage release like the optical cell: half of the reduction recovers with 20 ms
 // (about 50 % released after 60 ms), the other half with 500 ms (gone after ~1.5 s);
 // both halves attack with 10 ms.
@@ -401,9 +404,15 @@ class LevelerLA2A {
 public:
     static constexpr double kRatio = 3.0, kKneeDb = 10.0, kRefDb = -20.0;
 
-    LevelerLA2A(double rate, double targetGrDb)
-        : thresholdDb_(kRefDb - std::max(0.0, targetGrDb) * kRatio / (kRatio - 1.0)), aDet_(tauCoef(rate, 0.010)),
-          aAtk_(tauCoef(rate, 0.010)), aFast_(tauCoef(rate, 0.020)), aSlow_(tauCoef(rate, 0.500)) {}
+    LevelerLA2A(double rate, double targetGrDb, double refDb = kRefDb)
+        : refDb_(refDb), aDet_(tauCoef(rate, 0.010)), aAtk_(tauCoef(rate, 0.010)), aFast_(tauCoef(rate, 0.020)),
+          aSlow_(tauCoef(rate, 0.500)) {
+        setTargetGrDb(targetGrDb);
+    }
+
+    // Changes only the threshold (real-time safe); the reduction moves with the usual
+    // attack/release.
+    void setTargetGrDb(double targetGrDb) { thresholdDb_ = refDb_ - std::max(0.0, targetGrDb) * kRatio / (kRatio - 1.0); }
 
     void reset() { pow_ = fast_ = slow_ = 0; }
 
@@ -418,7 +427,7 @@ public:
     double grDb() const { return 0.5 * (fast_ + slow_); }
 
 private:
-    double thresholdDb_, aDet_, aAtk_, aFast_, aSlow_;
+    double refDb_, thresholdDb_ = 0, aDet_, aAtk_, aFast_, aSlow_;
     double pow_ = 0, fast_ = 0, slow_ = 0;
 };
 
@@ -487,7 +496,9 @@ public:
     }
 
 private:
-    double shape(double u) const { return (std::tanh(drive_ * (u + bias_)) - t0_) * norm_; }
+    // u == 0 maps to exactly 0: t0_ may be constant-folded at compile time and differ from
+    // the run-time tanh by an ulp, which would turn digital silence into a 1e-17 offset.
+    double shape(double u) const { return u == 0.0 ? 0.0 : (std::tanh(drive_ * (u + bias_)) - t0_) * norm_; }
 
     HalfBand2x up_, down_;
     double drive_, bias_, t0_, norm_, dcR_;
