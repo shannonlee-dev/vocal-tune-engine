@@ -149,16 +149,16 @@ public:
     }
 };
 
-// Block 12: additive EQ, presence 3.5 kHz +3 dB Q0.9 and an air shelf from 10 kHz. A
-// matching -4.5 dB shelf at 15 kHz (Q1.2) takes the boost back out above 15 kHz, where a
-// dynamic mic only has hiss. At 48 kHz the pair gives +3.3 dB at 10 kHz, +4.2 at 12 kHz,
-// +2.0 at 15 kHz, +0.5 at 16 kHz and <= 0 dB above.
+// Block 12: additive EQ, presence 3.5 kHz +3 dB Q0.9 and an air shelf +4 dB at 10 kHz. A
+// mirrored -4 dB shelf at 13.5 kHz (Q1.7) takes the boost back out so nothing above 15 kHz
+// is boosted (a dynamic mic only has hiss there). 48 kHz: +3.7 dB at 10 kHz, +4.2 at 12 kHz,
+// -1.3 at 15 kHz, -1.6 at 16 kHz, -0.4 at 20 kHz; 44.1 kHz within 0.3 dB of that.
 class AdditiveEq : public Cascade<3> {
 public:
     explicit AdditiveEq(double rate) {
         s[0] = Biquad::peak(rate, 3500.0, 0.9, 3.0);
-        s[1] = Biquad::highShelf(rate, 10000.0, 4.5);
-        s[2] = Biquad::highShelf(rate, 15000.0, -4.5, 1.2);
+        s[1] = Biquad::highShelf(rate, 10000.0, 4.0);
+        s[2] = Biquad::highShelf(rate, 13500.0, -4.0, 1.7);
     }
 };
 

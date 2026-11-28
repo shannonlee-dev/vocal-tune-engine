@@ -291,6 +291,20 @@ static void saturator_and_exciter_are_gentle() {
     CHECK(m == 0.0);
 }
 
+static void additive_eq_stops_boosting_above_15khz() {
+    for (double rate : {48000.0, 44100.0}) {
+        ta::fx::AdditiveEq q(rate);
+        auto db = [&](double hz) { return 20.0 * std::log10(q.magnitude(rate, hz)); };
+        double worst = -1e9, worstHz = 0;
+        for (double hz = 15000.0; hz < 0.5 * rate; hz += 25.0)
+            if (db(hz) > worst) worst = db(hz), worstHz = hz;
+        std::printf("  %.1f kHz: 3.5k %+.2f, 10k %+.2f, 12k %+.2f, 15k %+.2f, 16k %+.2f dB; max above 15 kHz %+.3f dB at %.0f Hz\n",
+                    rate / 1000, db(3500), db(10000), db(12000), db(15000), db(16000), worst, worstHz);
+        CHECK(worst <= 0.0);
+        CHECK(std::fabs(db(3500) - 3.0) <= 0.5);
+    }
+}
+
 // Every block in chain order; each stage runs over a whole block before the next stage.
 struct Chain {
     ta::fx::Cleanup cleanup;
@@ -371,6 +385,8 @@ int main() {
     limiter_ceiling();
     std::printf("saturator_and_exciter_are_gentle\n");
     saturator_and_exciter_are_gentle();
+    std::printf("additive_eq_stops_boosting_above_15khz\n");
+    additive_eq_stops_boosting_above_15khz();
     std::printf("blocks_are_block_size_invariant\n");
     blocks_are_block_size_invariant();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
