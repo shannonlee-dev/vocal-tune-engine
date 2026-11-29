@@ -867,7 +867,7 @@ static void api_engine_switch() {
 // C API v7: engine 2 is exactly VocalChain (mode3) at the level set by ta_set_level; the
 // level does not touch engines 0 and 1.
 static void api_engine2() {
-    CHECK(ta_version() == 7);
+    CHECK(ta_version() >= 7);
     const auto x = apiSignal();
     for (int lowLatency : {0, 1}) {
         for (bool i16 : {false, true}) {
@@ -1126,6 +1126,83 @@ static void engine_switch_keeps_the_chain_level() {
     CHECK(std::fabs(after - before) <= 3.0);
 }
 
+// ---- C API v8: noise gate in front of every engine ----------------------------------
+
+static std::vector<float> gateSignal() {
+    std::mt19937 rng(21);
+    std::normal_distribution<double> n(0.0, std::pow(10.0, -65.0 / 20.0));
+    std::vector<float> x(static_cast<std::size_t>(2.5 * kRate));
+    for (auto& v : x) v = static_cast<float>(n(rng));
+    const auto t = tone(220.0, 0.5, 0.1);
+    for (std::size_t i = 0; i < t.size(); ++i) x[static_cast<std::size_t>(kRate) + i] += t[i];
+    return x;
+}
+
+static void api_version_8() { CHECK(ta_version() == 8); }
+
+static void api_gate_off_is_bit_identical() {
+    const auto x = apiSignal();
+    for (int engine : {0, 1, 2}) {
+        for (bool i16 : {false, true}) {
+            ta_tuner* a = ta_create_ex(kRate, 1);
+            ta_tuner* b = ta_create_ex(kRate, 1);
+            ta_set_engine(a, engine);
+            ta_set_engine(b, engine);
+            ta_set_gate(b, 1);
+            ta_set_gate(b, 0);
+            ta_set_gate_floor_hint(b, -70.0f);
+            CHECK(apiRun(a, x, i16) == apiRun(b, x, i16));
+            ta_destroy(a);
+            ta_destroy(b);
+        }
+    }
+}
+
+static void api_gate_only_render() {
+    const auto x = gateSignal();
+    ta_tuner* t = ta_create_ex(kRate, 0);
+    ta_set_engine(t, 2);
+    ta_set_level(t, 0);
+    ta_set_gate(t, 1);
+    ta_set_gate_floor_hint(t, -65.0f);
+    std::vector<float> y(x.size());
+    ta_process_f32(t, x.data(), y.data(), static_cast<int32_t>(x.size()));
+    const auto lat = static_cast<std::size_t>(ta_latency(t));
+    ta::fx::NoiseGate g(kRate);
+    g.setFloorHint(-65.0);
+    std::vector<float> ref(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) ref[i] = g.tick(x[i]);
+    bool same = true;
+    for (std::size_t i = 0; i + lat < y.size(); ++i) same = same && y[i + lat] == ref[i];
+    CHECK(lat > 0);
+    CHECK(same);
+    ta_destroy(t);
+}
+
+static void api_reset_clears_gate() {
+    std::mt19937 rng(22);
+    std::normal_distribution<double> n(0.0, std::pow(10.0, -75.0 / 20.0));
+    std::vector<float> low(static_cast<std::size_t>(kRate));
+    for (auto& v : low) v = static_cast<float>(n(rng));
+    const auto x = gateSignal();
+    auto make = [] {
+        ta_tuner* t = ta_create_ex(kRate, 0);
+        ta_set_engine(t, 2);
+        ta_set_level(t, 0);
+        ta_set_gate(t, 1);
+        return t;
+    };
+    ta_tuner* used = make();
+    std::vector<float> scratch(low.size());
+    ta_process_f32(used, low.data(), scratch.data(), static_cast<int32_t>(low.size()));
+    ta_reset(used);
+    ta_set_level(used, 0);
+    ta_tuner* fresh = make();
+    CHECK(apiRun(used, x, false) == apiRun(fresh, x, false));
+    ta_destroy(used);
+    ta_destroy(fresh);
+}
+
 int main() {
     shifter_ratio_one_is_a_bit_exact_delay();
     shifter_moves_pitch_by_ratio();
@@ -1150,6 +1227,10 @@ int main() {
     engine_switch_crossfades_without_dropout();
     engine_switch_to_and_from_the_chain();
     engine_switch_keeps_the_chain_level();
+    api_version_8();
+    api_gate_off_is_bit_identical();
+    api_gate_only_render();
+    api_reset_clears_gate();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all classic tests passed\n");
     return 0;

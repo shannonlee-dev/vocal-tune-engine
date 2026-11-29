@@ -67,6 +67,18 @@ TA_API void ta_set_classic(ta_tuner* t, const ta_classic_params* p);  /* NULL is
 TA_API void ta_set_level(ta_tuner* t, int32_t level);
 TA_API void ta_set_level_hint(ta_tuner* t, float voiced_rms_dbfs);
 
+/* ---- Noise gate (version >= 8) ----------------------------------------------------
+ * An auto-floor noise gate on the input, in front of whichever engine is selected: the
+ * quiet between phrases is lowered by a fixed 30 dB, phrases pass unchanged (see
+ * ta::fx::NoiseGate in dsp/vocal_fx.h). Off by default; while off the input does not
+ * touch the gate at all, so output is bit-identical to version 7. With engine 2 at level 0
+ * the output is the gated input delayed by the latency (a gate-only render).
+ * ta_reset and a change of engine reset the gate (floor back to -50 dBFS, closed).
+ * ta_set_gate_floor_hint: start the floor from the take's noise level (dBFS, clamped to
+ * -80..-45); call it after ta_set_engine / ta_reset. */
+TA_API void ta_set_gate(ta_tuner* t, int32_t on);
+TA_API void ta_set_gate_floor_hint(ta_tuner* t, float floor_dbfs);
+
 /* ---- Native low-latency monitor (Windows WASAPI), version >= 4 -------------------
  * Mic -> (tuner of the selected engine: VER1, Classic or mode3) -> headphones in one MMCSS audio
  * thread. Devices are chosen by endpoint friendly name (UTF-8, as Windows shows it;
@@ -105,6 +117,11 @@ TA_API int32_t ta_monitor_key(void);
 TA_API void ta_monitor_pitch(float* detected_hz, float* target_hz, float* confidence);
 TA_API float ta_monitor_peak(void);  /* input peak since the last call, 0..1 */
 TA_API void ta_monitor_get_info(ta_monitor_info* info);
+/* Version >= 8: the noise gate of the running monitor, applied to the mic right after the
+ * clock-drift FIFO and before the engine - so it also gates level 0 (dry listening). Off
+ * when a monitor starts; switching ramps the gain (no click). The capture tap
+ * (ta_monitor_read) always carries the ungated input. */
+TA_API void ta_monitor_set_gate(int32_t on);
 TA_API void ta_monitor_tap(int32_t on);
 TA_API int32_t ta_monitor_read(int16_t* out, int32_t max_frames);  /* mono 48 kHz */
 

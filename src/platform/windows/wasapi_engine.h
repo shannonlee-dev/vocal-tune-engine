@@ -77,6 +77,7 @@ public:
     std::uint32_t fifoTarget() const;
     const LiveStats& stats() const;
     void setGain(float g);
+    void setGate(bool on);  // noise gate on the mic before the engine (off at start)
     // Tuning on the live path: level 0 = bypass, 1 = ON, 2 = MAX (HardTune strength, the
     // mode3 chain's preset); tonic -1 = auto key.
     // Lock-free: the audio thread applies the change at its next period.

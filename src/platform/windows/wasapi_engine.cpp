@@ -462,6 +462,9 @@ struct Engine::Impl {
     // Runs the selected engine; a switch holds the outgoing one for the incoming one's
     // latency, then crossfades 5 ms (see dsp/engine_switch.h).
     std::unique_ptr<EngineSwitch> engines;
+    // Noise gate on the mic before the engine (C API v8); runs always, switched by setEnabled.
+    std::unique_ptr<fx::NoiseGate> gate;
+    std::atomic<bool> gateOn{false};
     // Capture tap for an external recorder.
     std::unique_ptr<SpscRing> tap;
     std::atomic<bool> tapOn{false};
@@ -563,6 +566,10 @@ struct Engine::Impl {
             }
         } else {
             drift->render(*ring, monoOut.data(), frames);
+            if (gate) {
+                gate->setEnabled(gateOn.load(std::memory_order_relaxed));
+                for (UINT32 i = 0; i < frames; ++i) monoOut[i] = gate->tick(monoOut[i]);
+            }
             if (tuner) {
                 const std::uint32_t version = tuneVersion.load(std::memory_order_acquire);
                 if (version != tuneApplied) applyTune(version);
@@ -674,6 +681,8 @@ bool Engine::start(const EngineConfig& cfg, std::string& error) {
     m.emitQpc.assign(kMaxProbes, 0);
     m.detQpc.assign(kMaxProbes, 0);
     m.measure = cfg.measure;
+    m.gate = std::make_unique<fx::NoiseGate>(static_cast<double>(m.in.info.rate));
+    m.gate->setEnabled(false);
     m.tuner = cfg.tuner ? std::make_unique<HardTune>(static_cast<double>(m.in.info.rate), true) : nullptr;
     m.classic = cfg.tuner ? std::make_unique<ClassicTune>(static_cast<double>(m.in.info.rate)) : nullptr;
     m.chain = cfg.tuner ? std::make_unique<VocalChain>(static_cast<double>(m.in.info.rate)) : nullptr;
@@ -702,6 +711,7 @@ const StreamInfo& Engine::output() const { return impl_->out.info; }
 std::uint32_t Engine::fifoTarget() const { return impl_->fifoTarget; }
 const LiveStats& Engine::stats() const { return impl_->stats; }
 void Engine::setGain(float g) { impl_->gain.store(g); }
+void Engine::setGate(bool on) { impl_->gateOn.store(on); }
 double Engine::qpcFrequency() const { return static_cast<double>(impl_->freq.QuadPart); }
 std::uint64_t Engine::startQpc() const { return impl_->startQpc; }
 
