@@ -670,6 +670,144 @@ static void chain_silence_stays_silent() {
     }
 }
 
+
+// ---- NoiseGate (auto-floor gate in front of every engine) ----------------------------
+
+static double frameDb(const std::vector<float>& v, std::size_t k) { return rmsDb(v, k * at(0.02), (k + 1) * at(0.02)); }
+
+static void gate_cuts_steady_noise() {
+    ta::fx::NoiseGate g(kRate);
+    const auto x = noise(3.0, -65.0, 11);
+    const auto y = run(g, x);
+    const double out = rmsDb(y, at(2.0), at(3.0));
+    std::printf("  -65 dBFS noise -> last second %.1f dBFS (floor %.1f)\n", out, g.floorDb());
+    CHECK(out <= -93.0);
+}
+
+static void gate_passes_voice_after_noise() {
+    ta::fx::NoiseGate g(kRate);
+    auto x = noise(1.0, -65.0, 12);
+    const std::size_t on = x.size();
+    append(x, voice(220.0, 2.0, -20.0));
+    const auto y = run(g, x);
+    const double d = rmsDb(y, on + at(0.02), x.size()) - rmsDb(x, on + at(0.02), x.size());
+    std::printf("  voice after noise: change %+.3f dB\n", d);
+    CHECK(std::fabs(d) <= 0.5);
+}
+
+static void gate_floor_does_not_creep() {
+    ta::fx::NoiseGate g(kRate);
+    const auto n = noise(1.0, -65.0, 13);
+    for (float v : n) g.tick(v);
+    const double before = g.floorDb();
+    const auto x = voice(220.0, 30.0, -20.0);
+    for (float v : x) g.tick(v);
+    std::printf("  floor after noise %.1f dBFS, after 30 s of voice %.1f dBFS\n", before, g.floorDb());
+    CHECK(g.floorDb() <= before + 1.0);
+}
+
+static void gate_soft_onset() {
+    ta::fx::NoiseGate g(kRate);
+    auto x = noise(2.0, -60.0, 14);
+    const std::size_t on = x.size();
+    // voice level ramps -55 -> -30 dBFS over 200 ms, then holds -30 for 0.5 s, noise underneath
+    auto v = voice(220.0, 0.7, 0.0);
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        const double t = static_cast<double>(i) / kRate;
+        const double db = t < 0.2 ? -55.0 + 25.0 * t / 0.2 : -30.0;
+        v[i] = static_cast<float>(v[i] * std::pow(10.0, db / 20.0));
+    }
+    const auto under = noise(0.7, -60.0, 15);
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] += under[i];
+    append(x, v);
+    std::vector<float> y(x.size()), floors(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) { y[i] = g.tick(x[i]); floors[i] = static_cast<float>(g.floorDb()); }
+    bool first = true;
+    double worstFirst = 0, worstRest = 0;
+    for (std::size_t k = on / at(0.02); (k + 1) * at(0.02) <= x.size(); ++k) {
+        const double in = frameDb(x, k);
+        if (in < floors[k * at(0.02)] + 15.0) continue;
+        const double d = frameDb(y, k) - in;
+        if (first) { worstFirst = d; first = false; }
+        else if (std::fabs(d) > std::fabs(worstRest)) worstRest = d;
+    }
+    std::printf("  soft onset: first voiced frame %+.2f dB, worst later frame %+.3f dB\n", worstFirst, worstRest);
+    CHECK(!first);
+    CHECK(worstFirst >= -3.0);
+    CHECK(std::fabs(worstRest) <= 0.5);
+}
+
+static void gate_no_clicks() {
+    ta::fx::NoiseGate g(kRate);
+    std::vector<float> x;
+    for (int r = 0; r < 5; ++r) {
+        auto burst = sine(440.0, 0.3, -20.0);
+        const auto n1 = noise(0.3, -65.0, 20 + r);
+        for (std::size_t i = 0; i < burst.size(); ++i) burst[i] += n1[i];
+        append(x, burst);
+        append(x, noise(0.7, -65.0, 40 + r));
+    }
+    const double maxStep = 30.0 * (1.0 - std::exp(-1.0 / (0.001 * kRate))) + 1e-9;
+    double prev = g.gainDb(), worst = 0;
+    bool finite = true;
+    for (float v : x) {
+        const float y = g.tick(v);
+        finite = finite && std::isfinite(y);
+        worst = std::max(worst, std::fabs(g.gainDb() - prev));
+        prev = g.gainDb();
+    }
+    std::printf("  largest gain step %.3f dB/sample (limit %.3f)\n", worst, maxStep);
+    CHECK(finite);
+    CHECK(worst <= maxStep);
+}
+
+static void gate_disable_ramps() {
+    ta::fx::NoiseGate g(kRate);
+    for (float v : noise(1.0, -65.0, 16)) g.tick(v);
+    CHECK(g.gainDb() <= -29.0);
+    g.setEnabled(false);
+    const double maxStep = 30.0 * (1.0 - std::exp(-1.0 / (0.001 * kRate))) + 1e-9;
+    double prev = g.gainDb(), worst = 0;
+    const auto n = noise(0.01, -65.0, 17);
+    for (float v : n) {
+        g.tick(v);
+        worst = std::max(worst, std::fabs(g.gainDb() - prev));
+        prev = g.gainDb();
+    }
+    std::printf("  disabled: gain after 10 ms %+.3f dB, largest step %.3f dB\n", g.gainDb(), worst);
+    CHECK(g.gainDb() >= -0.1);
+    CHECK(worst <= maxStep);
+}
+
+static void gate_block_size_invariant() {
+    auto x = noise(1.0, -65.0, 18);
+    append(x, voice(220.0, 0.5, -25.0));
+    append(x, noise(1.0, -65.0, 19));
+    std::vector<std::vector<float>> outs;
+    for (std::size_t block : {std::size_t{1}, std::size_t{64}, std::size_t{1000}}) {
+        ta::fx::NoiseGate g(kRate);
+        std::vector<float> y(x.size());
+        for (std::size_t s = 0; s < x.size(); s += block)
+            for (std::size_t i = s; i < std::min(x.size(), s + block); ++i) y[i] = g.tick(x[i]);
+        outs.push_back(y);
+    }
+    CHECK(outs[0] == outs[1]);
+    CHECK(outs[0] == outs[2]);
+}
+
+static void gate_hint_clamps() {
+    ta::fx::NoiseGate g(kRate);
+    g.setFloorHint(-100.0);
+    CHECK(g.floorDb() == -80.0);
+    g.setFloorHint(-20.0);
+    CHECK(g.floorDb() == -45.0);
+    g.setFloorHint(-62.5);
+    CHECK(g.floorDb() == -62.5);
+    g.reset();
+    CHECK(g.floorDb() == -50.0);
+    CHECK(!g.open());
+}
+
 int main() {
     std::printf("expander_reduces_noise_without_pumping\n");
     expander_reduces_noise_without_pumping();
@@ -703,6 +841,22 @@ int main() {
     chain_first_phrase_after_bleed();
     std::printf("chain_silence_stays_silent\n");
     chain_silence_stays_silent();
+    std::printf("gate_cuts_steady_noise\n");
+    gate_cuts_steady_noise();
+    std::printf("gate_passes_voice_after_noise\n");
+    gate_passes_voice_after_noise();
+    std::printf("gate_floor_does_not_creep\n");
+    gate_floor_does_not_creep();
+    std::printf("gate_soft_onset\n");
+    gate_soft_onset();
+    std::printf("gate_no_clicks\n");
+    gate_no_clicks();
+    std::printf("gate_disable_ramps\n");
+    gate_disable_ramps();
+    std::printf("gate_block_size_invariant\n");
+    gate_block_size_invariant();
+    std::printf("gate_hint_clamps\n");
+    gate_hint_clamps();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all vocal tests passed\n");
     return 0;

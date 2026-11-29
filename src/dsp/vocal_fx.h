@@ -225,6 +225,77 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------
+// Noise gate in front of every engine (C API v8): mutes the quiet between phrases by a
+// fixed 30 dB, with an automatically tracked noise floor so no setting is needed per device.
+// Two detectors: slow 20 ms RMS (floor, staying open) and fast 5 ms RMS (quick opening).
+// Floor: follows the slow detector down at any time (250 ms time constant) but rises only
+// while the gate is closed (2 dB/s, never above the slow detector), within -80..-45 dBFS -
+// so a long phrase cannot drag the floor up into soft notes.
+// Opens when slow >= floor + 10 dB or fast >= floor + 14 dB; while open, slow >= floor + 7 dB
+// refills a 120 ms hold, after which it closes. Gain (dB, first order): opens with 1 ms,
+// closes with 150 ms. setEnabled(false) ramps the gain to 0 dB (1 ms) while detection and
+// the floor keep running, so switching it back on is immediately right. No look-ahead.
+class NoiseGate {
+public:
+    static constexpr double kOpenSlowDb = 10.0, kOpenFastDb = 14.0, kStayDb = 7.0, kDepthDb = -30.0;
+    static constexpr double kFloorInitDb = -50.0, kFloorMinDb = -80.0, kFloorMaxDb = -45.0, kFloorRiseDbPerSec = 2.0;
+
+    explicit NoiseGate(double rate)
+        : aFast_(tauCoef(rate, 0.005)), aSlow_(tauCoef(rate, 0.020)), aOpen_(tauCoef(rate, 0.001)),
+          aClose_(tauCoef(rate, 0.150)), aFloorDown_(tauCoef(rate, 0.250)), floorRise_(kFloorRiseDbPerSec / rate),
+          holdSamples_(static_cast<int>(std::lround(0.120 * rate))) {
+        reset();
+    }
+
+    void reset() {
+        powFast_ = powSlow_ = dbToPow(kFloorInitDb);
+        floorDb_ = kFloorInitDb;
+        gainDb_ = kDepthDb;
+        open_ = false;
+        hold_ = 0;
+    }
+
+    void setFloorHint(double floorDb) { floorDb_ = std::clamp(floorDb, kFloorMinDb, kFloorMaxDb); }
+    void setEnabled(bool on) { enabled_ = on; }
+
+    float tick(float x) {
+        const double p = static_cast<double>(x) * x;
+        powFast_ = follow(powFast_, p, aFast_);
+        powSlow_ = follow(powSlow_, p, aSlow_);
+        const double fast = powToDb(powFast_), slow = powToDb(powSlow_);
+
+        if (slow < floorDb_) floorDb_ = slow + aFloorDown_ * (floorDb_ - slow);
+        else if (!open_) floorDb_ = std::min(floorDb_ + floorRise_, slow);
+        floorDb_ = std::clamp(floorDb_, kFloorMinDb, kFloorMaxDb);
+
+        if (slow >= floorDb_ + kOpenSlowDb || fast >= floorDb_ + kOpenFastDb) {
+            open_ = true;
+            hold_ = holdSamples_;
+        } else if (open_) {
+            if (slow >= floorDb_ + kStayDb) hold_ = holdSamples_;
+            else if (hold_ > 0) --hold_;
+            else open_ = false;
+        }
+
+        const double target = (open_ || !enabled_) ? 0.0 : kDepthDb;
+        gainDb_ = follow(gainDb_, target, target > gainDb_ ? aOpen_ : aClose_);
+        return static_cast<float>(x * dbToGain(gainDb_));
+    }
+
+    double floorDb() const { return floorDb_; }
+    double gainDb() const { return gainDb_; }
+    bool open() const { return open_; }
+
+private:
+    static double dbToPow(double db) { return std::pow(10.0, db / 10.0); }
+    double aFast_, aSlow_, aOpen_, aClose_, aFloorDown_, floorRise_;
+    int holdSamples_;
+    double powFast_ = 0, powSlow_ = 0, floorDb_ = kFloorInitDb, gainDb_ = kDepthDb;
+    bool open_ = false, enabled_ = true;
+    int hold_ = 0;
+};
+
+// ---------------------------------------------------------------------------------------
 // Slow automatic level (vocal rider) between the expander and the tuner: brings the voiced
 // RMS to -18 dBFS, boosting up to +24 dB and cutting up to -12 dB (the spec's +-12 dB
 // cannot bring a -30 dBFS-peak take - voiced RMS ~-42 dBFS, a quiet dynamic mic - near a
