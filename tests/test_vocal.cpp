@@ -808,6 +808,17 @@ static void gate_hint_clamps() {
     CHECK(!g.open());
 }
 
+static void gate_hint_starts_closed() {
+    ta::fx::NoiseGate g(kRate);
+    g.setFloorHint(-65.0);
+    const auto x = noise(0.2, -65.0, 23);
+    const auto y = run(g, x);
+    const double out = rmsDb(y, 0, at(0.2));
+    std::printf("  hint -65, -65 dBFS noise from the first sample: first 200 ms %.1f dBFS\n", out);
+    CHECK(!g.open());
+    CHECK(out <= -90.0);
+}
+
 int main() {
     std::printf("expander_reduces_noise_without_pumping\n");
     expander_reduces_noise_without_pumping();
@@ -857,6 +868,8 @@ int main() {
     gate_block_size_invariant();
     std::printf("gate_hint_clamps\n");
     gate_hint_clamps();
+    std::printf("gate_hint_starts_closed\n");
+    gate_hint_starts_closed();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all vocal tests passed\n");
     return 0;

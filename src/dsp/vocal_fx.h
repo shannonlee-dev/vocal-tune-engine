@@ -255,7 +255,12 @@ public:
         hold_ = 0;
     }
 
-    void setFloorHint(double floorDb) { floorDb_ = std::clamp(floorDb, kFloorMinDb, kFloorMaxDb); }
+    // Also starts both detectors at the floor, so a render begins closed on the take's own
+    // noise instead of opening on the -50 dBFS reset level.
+    void setFloorHint(double floorDb) {
+        floorDb_ = std::clamp(floorDb, kFloorMinDb, kFloorMaxDb);
+        powFast_ = powSlow_ = dbToPow(floorDb_);
+    }
     void setEnabled(bool on) { enabled_ = on; }
 
     float tick(float x) {
