@@ -230,7 +230,8 @@ private:
 // Two detectors: slow 20 ms RMS (floor, staying open) and fast 5 ms RMS (quick opening).
 // Floor: follows the slow detector down at any time (250 ms time constant) but rises only
 // while the gate is closed (2 dB/s, never above the slow detector), within -80..-45 dBFS -
-// so a long phrase cannot drag the floor up into soft notes.
+// so a long phrase cannot drag the floor up into soft notes. While open, a level within
+// 20 dB of the floor lets it rise at 0.5 dB/s (recovery after an input dip).
 // Opens when slow >= floor + 10 dB or fast >= floor + 14 dB; while open, slow >= floor + 7 dB
 // refills a 120 ms hold, after which it closes. Gain (dB, first order): opens with 1 ms,
 // closes with 150 ms. setEnabled(false) ramps the gain to 0 dB (1 ms) while detection and
@@ -239,10 +240,16 @@ class NoiseGate {
 public:
     static constexpr double kOpenSlowDb = 10.0, kOpenFastDb = 14.0, kStayDb = 7.0, kDepthDb = -30.0;
     static constexpr double kFloorInitDb = -50.0, kFloorMinDb = -80.0, kFloorMaxDb = -45.0, kFloorRiseDbPerSec = 2.0;
+    // Recovery while open: a level within 20 dB of the floor (not a sung phrase, which sits
+    // far above it) lets the floor rise slowly, so a dip that dragged the floor below the
+    // real noise (GAIN down, a re-seated cable, a capture dropout) does not hold the gate
+    // open for good.
+    static constexpr double kRiseOpenBandDb = 20.0, kFloorRiseOpenDbPerSec = 0.5;
 
     explicit NoiseGate(double rate)
         : aFast_(tauCoef(rate, 0.005)), aSlow_(tauCoef(rate, 0.020)), aOpen_(tauCoef(rate, 0.001)),
           aClose_(tauCoef(rate, 0.150)), aFloorDown_(tauCoef(rate, 0.250)), floorRise_(kFloorRiseDbPerSec / rate),
+          floorRiseOpen_(kFloorRiseOpenDbPerSec / rate),
           holdSamples_(static_cast<int>(std::lround(0.120 * rate))) {
         reset();
     }
@@ -271,6 +278,7 @@ public:
 
         if (slow < floorDb_) floorDb_ = slow + aFloorDown_ * (floorDb_ - slow);
         else if (!open_) floorDb_ = std::min(floorDb_ + floorRise_, slow);
+        else if (slow < floorDb_ + kRiseOpenBandDb) floorDb_ = std::min(floorDb_ + floorRiseOpen_, slow);
         floorDb_ = std::clamp(floorDb_, kFloorMinDb, kFloorMaxDb);
 
         if (slow >= floorDb_ + kOpenSlowDb || fast >= floorDb_ + kOpenFastDb) {
@@ -293,7 +301,7 @@ public:
 
 private:
     static double dbToPow(double db) { return std::pow(10.0, db / 10.0); }
-    double aFast_, aSlow_, aOpen_, aClose_, aFloorDown_, floorRise_;
+    double aFast_, aSlow_, aOpen_, aClose_, aFloorDown_, floorRise_, floorRiseOpen_;
     int holdSamples_;
     double powFast_ = 0, powSlow_ = 0, floorDb_ = kFloorInitDb, gainDb_ = kDepthDb;
     bool open_ = false, enabled_ = true;

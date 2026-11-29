@@ -819,6 +819,22 @@ static void gate_hint_starts_closed() {
     CHECK(out <= -90.0);
 }
 
+static void gate_recovers_after_input_dip() {
+    struct Dip { double seconds, level; } dips[] = {{0.2, -200.0}, {0.5, -80.0}, {3.0, -200.0}};
+    for (const auto& dip : dips) {
+        ta::fx::NoiseGate g(kRate);
+        for (float v : noise(2.0, -65.0, 31)) g.tick(v);
+        if (dip.level < -150) for (std::size_t i = 0; i < at(dip.seconds); ++i) g.tick(0.0f);
+        else for (float v : noise(dip.seconds, dip.level, 32)) g.tick(v);
+        const auto after = noise(60.0, -65.0, 33);
+        const auto y = run(g, after);
+        const double out = rmsDb(y, at(59.0), at(60.0));
+        std::printf("  dip %.1f s at %.0f dBFS: last second of 60 s noise %.1f dBFS (floor %.1f)\n", dip.seconds,
+                    dip.level, out, g.floorDb());
+        CHECK(out <= -90.0);
+    }
+}
+
 int main() {
     std::printf("expander_reduces_noise_without_pumping\n");
     expander_reduces_noise_without_pumping();
@@ -870,6 +886,8 @@ int main() {
     gate_hint_clamps();
     std::printf("gate_hint_starts_closed\n");
     gate_hint_starts_closed();
+    std::printf("gate_recovers_after_input_dip\n");
+    gate_recovers_after_input_dip();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all vocal tests passed\n");
     return 0;
