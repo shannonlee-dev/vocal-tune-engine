@@ -5,7 +5,7 @@ Developed in WSL2, built and run as a **native Windows x64 executable** (MSVC, n
 
 Status: Phase 0–1 done (environment, measured passthrough). Hard-tune DSP (YIN, chromatic /
 auto-key / manual-key snapping, epoch-aligned causal TD-PSOLA, 11.3 ms look-ahead) and a native
-monitor C API (`src/api/ta_autotune.h`) are used by Speaking Recorder's song mode. C API v8 adds an auto-floor noise gate in front of every engine (`ta_set_gate`, `ta_monitor_set_gate`). On the live monitor the same switch also runs a spectral noise reducer (`src/dsp/denoiser.h`, +256 frames of latency) that learns the mic noise while the gate is closed and removes it while the voice holds the gate open.
+monitor C API (`src/api/ta_autotune.h`) are used by Speaking Recorder's song mode. C API v8 adds an auto-floor noise gate in front of every engine (`ta_set_gate`, `ta_monitor_set_gate`). On the live monitor the same switch also runs a spectral noise reducer (`src/dsp/denoiser.h`, +256 frames of latency) that learns the mic noise while the gate is closed and removes it while the voice holds the gate open. C API v9 adds a backing-track capture (`ta_loopback_*`, `src/platform/windows/process_loopback.cpp`): Windows process loopback of every other app's audio, this process excluded, on the QueryPerformanceCounter timeline.
 
 ## Build and run (from WSL)
 

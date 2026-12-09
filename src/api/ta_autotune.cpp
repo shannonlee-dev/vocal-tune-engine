@@ -64,7 +64,7 @@ ta::ClassicParams toClassic(const ta_classic_params& p) {
 
 extern "C" {
 
-int ta_version(void) { return 8; }
+int ta_version(void) { return 9; }
 
 ta_tuner* ta_create(double sample_rate) {
     if (!(sample_rate >= 8000 && sample_rate <= 192000)) return nullptr;
@@ -163,12 +163,15 @@ void ta_state(const ta_tuner* t, float* detected_hz, float* target_hz, float* co
 #include <mutex>
 #include <string>
 
+#include "platform/windows/process_loopback.h"
 #include "platform/windows/wasapi_engine.h"
 
 namespace {
 std::mutex g_lock;  // control calls only; never taken by the audio thread
 std::unique_ptr<ta::win::Engine> g_engine;
 float g_tap[4096];
+std::mutex g_loopLock;  // the backing-track capture has its own lock: reads never wait on the monitor
+std::unique_ptr<ta::win::ProcessLoopback> g_loopback;
 
 std::wstring findDevice(const char* name, bool capture) {
     if (!name || !*name) return {};
@@ -313,6 +316,43 @@ int32_t ta_monitor_read(int16_t* out, int32_t max_frames) {
         if (got < want) break;
     }
     return total;
+}
+
+int32_t ta_loopback_start(char* error, int32_t error_size) {
+    std::lock_guard<std::mutex> lock(g_loopLock);
+    if (!g_loopback) g_loopback = std::make_unique<ta::win::ProcessLoopback>();
+    std::string message;
+    if (!g_loopback->start(message)) {
+        copyError(message, error, error_size);
+        return 0;
+    }
+    return 1;
+}
+
+void ta_loopback_stop(void) {
+    std::lock_guard<std::mutex> lock(g_loopLock);
+    if (g_loopback) g_loopback->stop();
+}
+
+int32_t ta_loopback_running(void) {
+    std::lock_guard<std::mutex> lock(g_loopLock);
+    return g_loopback && g_loopback->running() ? 1 : 0;
+}
+
+double ta_loopback_start_time(void) {
+    std::lock_guard<std::mutex> lock(g_loopLock);
+    return g_loopback ? g_loopback->startTime() : 0.0;
+}
+
+int32_t ta_loopback_read(int16_t* out, int32_t max_frames) {
+    std::lock_guard<std::mutex> lock(g_loopLock);
+    if (!g_loopback || !out || max_frames <= 0) return 0;
+    return static_cast<int32_t>(g_loopback->read(out, static_cast<std::size_t>(max_frames)));
+}
+
+uint64_t ta_loopback_dropped(void) {
+    std::lock_guard<std::mutex> lock(g_loopLock);
+    return g_loopback ? g_loopback->dropped() : 0;
 }
 
 }  // extern "C"

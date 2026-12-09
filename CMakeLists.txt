@@ -26,8 +26,8 @@ if(WIN32)
     # Baseline x64 (SSE2) so the DLL also loads on CPUs without AVX2.
     add_compile_options(/W4 /permissive- /utf-8 /fp:fast)
   endif()
-  add_library(ta_wasapi STATIC src/platform/windows/wasapi_engine.cpp)
-  target_link_libraries(ta_wasapi PUBLIC ta_dsp ole32 avrt)
+  add_library(ta_wasapi STATIC src/platform/windows/wasapi_engine.cpp src/platform/windows/process_loopback.cpp)
+  target_link_libraries(ta_wasapi PUBLIC ta_dsp ole32 avrt mmdevapi)
   target_compile_definitions(ta_wasapi PUBLIC WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 
   add_executable(trap_passthrough src/app/passthrough_main.cpp)

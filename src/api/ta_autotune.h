@@ -128,6 +128,22 @@ TA_API void ta_monitor_set_gate(int32_t on);
 TA_API void ta_monitor_tap(int32_t on);
 TA_API int32_t ta_monitor_read(int16_t* out, int32_t max_frames);  /* mono 48 kHz */
 
+/* ---- Backing-track capture (version >= 9) ------------------------------------------
+ * Records what every other process on the PC plays (e.g. a karaoke track in a browser)
+ * with Windows process loopback, this process tree excluded - the monitor's own output
+ * never leaks in. Needs Windows 10 2004 or later. 48 kHz stereo int16, interleaved.
+ * Frame k of the capture is ta_loopback_start_time() + k / 48000 seconds on the
+ * QueryPerformanceCounter clock (Python's time.perf_counter on Windows); stretches in
+ * which nothing plays are filled with silence, so the capture keeps that timeline.
+ * One capture at a time, independent of the monitor. After ta_loopback_stop the frames
+ * captured before it can still be read, until the next ta_loopback_start. */
+TA_API int32_t ta_loopback_start(char* error, int32_t error_size);
+TA_API void ta_loopback_stop(void);
+TA_API int32_t ta_loopback_running(void);
+TA_API double ta_loopback_start_time(void);
+TA_API int32_t ta_loopback_read(int16_t* out, int32_t max_frames);  /* returns frames */
+TA_API uint64_t ta_loopback_dropped(void);  /* frames lost to a reader 10 s behind */
+
 #ifdef __cplusplus
 }
 #endif
