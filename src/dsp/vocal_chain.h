@@ -29,6 +29,10 @@
 //
 // Latency: latency() = ClassicTune (8) + limiter look-ahead (48 at 48 kHz) + the
 // saturator's oversampling group delay (3) = 59 samples at 48 kHz (1.23 ms).
+//
+// Without its tuner (withTune = false) the chain is the "mix" that follows another tuner
+// (VER1 / VER2) or the plain voice (SELF): the same cleanup, mixing, space and limiter,
+// latency 51 samples at 48 kHz; setKey/setOutOfKey then do nothing audible.
 #pragma once
 
 #include <algorithm>
@@ -235,13 +239,13 @@ public:
     static constexpr int kSaturatorDelay = 3;  // its group delay, rounded (samples)
     static constexpr double kFadeSec = 0.005;
 
-    explicit VocalChain(double rate)
+    explicit VocalChain(double rate, bool withTune = true)
         : cleanup_(rate), expander_(rate), autoLevel_(rate), tune_(rate), cut_(rate), shelf_(rate),
           deessA_(rate, 4500.0, 9000.0, 3.0), comp_(rate), leveler_(rate, 3.0, kLevelerRefDb), sat_(rate, kSaturatorDrive),
           exciter_(rate), boost_(rate), deessB_(rate, 5000.0, 9000.0, 6.0), deessSend_(rate, 4500.0, 9000.0, 6.0),
           reverb_(rate, kReverbDecaySec, kReverbPredelaySec, kReverbReturnHpHz, kReverbReturnLpHz),
-          delay_(rate, kDelaySec, kDelayFeedback, kDelayHpHz, kDelayLpHz), limiter_(rate),
-          latency_(tune_.latency() + limiter_.latency() + kSaturatorDelay),
+          delay_(rate, kDelaySec, kDelayFeedback, kDelayHpHz, kDelayLpHz), limiter_(rate), withTune_(withTune),
+          latency_((withTune ? tune_.latency() : 0) + limiter_.latency() + kSaturatorDelay),
           dry_(static_cast<std::size_t>(latency_) + 1, 0.0f),
           fadeN_(std::max(1.0, kFadeSec * rate)),
           aDuckAtk_(fx::tauCoef(rate, kDuckAttackSec)), aDuckRel_(fx::tauCoef(rate, kDuckReleaseSec)),
@@ -368,8 +372,8 @@ private:
         float v = cleanup_.tick(x);
         v = expander_.tick(v);
         v = autoLevel_.tick(v, expander_.closed());
-        float t;
-        tune_.process(&v, &t, 1);
+        float t = v;
+        if (withTune_) tune_.process(&v, &t, 1);
         v = cut_.tick(t);
         v = shelf_.tick(v);
         v = deessA_.tick(v);
@@ -413,6 +417,7 @@ private:
     fx::SendDelay delay_;
     fx::Limiter limiter_;
 
+    bool withTune_;
     std::int64_t latency_;
     std::vector<float> dry_;
     std::size_t dryPos_ = 0;

@@ -164,6 +164,18 @@ TA_API void ta_monitor_set_out_of_key(int32_t on);
 TA_API double ta_monitor_tap_start_time(void);
 TA_API uint64_t ta_monitor_tap_filled(void);
 
+/* ---- Mix (version >= 11) ------------------------------------------------------------
+ * mode3's chain without its tuner - cleanup, AutoLevel, EQ, compressors, saturation,
+ * reverb (+ delay at 2), limiter - after the tuned voice of engines 0 and 1, or after the
+ * plain voice of mode3 at level 0. Level 0 = no mix (default), 1 = ON, 2 = MAX. A tuning
+ * mode3 chain (engine 2, level > 0) is the mix already: nothing is added. Adds 51 frames
+ * at 48 kHz to ta_latency / the monitor's tuner latency; ta_set_level_hint also starts
+ * its AutoLevel. A file render feeds zeros after the take for the reverb tail, as for
+ * mode3. The live monitor applies it to what is heard: the tuned voice while a level is
+ * on, else the dry voice. */
+TA_API void ta_set_mix(ta_tuner* t, int32_t level);
+TA_API void ta_monitor_set_mix(int32_t level);
+
 #ifdef __cplusplus
 }
 #endif

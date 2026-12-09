@@ -1180,7 +1180,81 @@ static std::vector<float> gateSignal() {
     return x;
 }
 
-static void api_version_10() { CHECK(ta_version() == 10); }
+static void api_version_11() { CHECK(ta_version() == 11); }
+
+// C API v11: the mix is mode3's chain without its tuner after engines 0/1 or after mode3
+// at level 0; nothing is added while mode3 tunes; level 0 leaves the output untouched.
+static void api_mix() {
+    const auto x = apiSignal();
+    // Engines 0 and 1: exactly tuner -> tune-less chain.
+    for (int engine : {0, 1}) {
+        for (int level : {1, 2}) {
+            ta_tuner* t = ta_create_ex(kRate, 0);
+            ta_set_engine(t, engine);
+            ta_set_mix(t, level);
+            ta_set_level_hint(t, -27.5f);
+            ta::HardTune hard(kRate, false);
+            ta::ClassicTune classic(kRate);
+            ta::VocalChain mix(kRate, false);
+            mix.setLevel(level);
+            mix.setLevelHint(-27.5f);
+            std::vector<float> tuned(x.size()), want(x.size());
+            if (engine == 0) hard.process(x.data(), tuned.data(), x.size());
+            else classic.process(x.data(), tuned.data(), x.size());
+            mix.process(tuned.data(), want.data(), x.size());
+            const auto got = apiRun(t, x, false);
+            CHECK(firstDiff(got, want) == x.size());
+            CHECK(ta_latency(t) == (engine == 0 ? hard.latency() : classic.latency()) + 51);
+            ta_destroy(t);
+        }
+    }
+    // mode3 tuning: the chain alone, latency 59. mode3 at level 0 (SELF): dry + mix.
+    {
+        ta_tuner* t = ta_create(kRate);
+        ta_set_engine(t, 2);
+        ta_set_mix(t, 1);
+        ta::VocalChain on(kRate);
+        CHECK(firstDiff(apiRun(t, x, false), directRun(on, x, false)) == x.size());
+        CHECK(ta_latency(t) == 59);
+        ta_destroy(t);
+        t = ta_create(kRate);
+        ta_set_engine(t, 2);
+        ta_set_level(t, 0);
+        ta_set_mix(t, 1);
+        ta::VocalChain off(kRate), mix(kRate, false);
+        off.setLevel(0);
+        std::vector<float> dry(x.size()), want(x.size());
+        off.process(x.data(), dry.data(), x.size());
+        mix.process(dry.data(), want.data(), x.size());
+        CHECK(firstDiff(apiRun(t, x, false), want) == x.size());
+        CHECK(ta_latency(t) == 59 + 51);
+        ta_destroy(t);
+    }
+    // Mix 0 (and unknown levels) change nothing.
+    {
+        ta_tuner* a = ta_create(kRate);
+        ta_tuner* b = ta_create(kRate);
+        ta_set_mix(b, 1);
+        ta_set_mix(b, 0);
+        ta_set_mix(b, 5);
+        CHECK(firstDiff(apiRun(a, x, false), apiRun(b, x, false)) == x.size());
+        CHECK(ta_latency(b) == ta_latency(a));
+        ta_destroy(a);
+        ta_destroy(b);
+    }
+    // The tune-less chain: level 0 is the input delayed by 51 frames, bit for bit.
+    {
+        ta::VocalChain mix(kRate, false);
+        mix.setLevel(0);
+        std::vector<float> y(x.size());
+        mix.process(x.data(), y.data(), x.size());
+        CHECK(mix.latency() == 51);
+        bool exact = true;
+        for (std::size_t i = 51; i < x.size(); ++i) exact = exact && y[i] == x[i - 51];
+        CHECK(exact);
+    }
+    std::printf("  C API v11: mix = tuner -> tune-less mode3 chain (+51 frames); none while mode3 tunes\n");
+}
 
 static void api_gate_off_is_bit_identical() {
     const auto x = apiSignal();
@@ -1270,7 +1344,8 @@ int main() {
     engine_switch_crossfades_without_dropout();
     engine_switch_to_and_from_the_chain();
     engine_switch_keeps_the_chain_level();
-    api_version_10();
+    api_version_11();
+    api_mix();
     api_gate_off_is_bit_identical();
     api_gate_only_render();
     api_reset_clears_gate();

@@ -84,6 +84,9 @@ public:
     void setTune(int level, int tonic, bool minor);
     // Out-of-key notes held on purpose pass in every engine (see HardTune::setOutOfKey).
     void setOutOfKey(bool on);
+    // mode3's chain without its tuner after what is heard (0 = none, 1 = ON, 2 = MAX);
+    // nothing is added while mode3 itself tunes.
+    void setMix(int level);
     // Tuner engine: 0 = HardTune (VER1, default), 1 = ClassicTune, 2 = VocalChain (mode3).
     // Only the selected engine runs; a switch resets the new one (the chain keeps its
     // AutoLevel gain), holds the old one for the new one's latency, then crossfades 5 ms

@@ -9,10 +9,12 @@
 #include "dsp/vocal_chain.h"
 
 struct ta_tuner {
-    ta_tuner(double rate, bool lowLatency) : tune(rate, lowLatency), classic(rate), chain(rate), gate(rate) {}
+    ta_tuner(double rate, bool lowLatency) : tune(rate, lowLatency), classic(rate), chain(rate), mix(rate, false), gate(rate) {}
     ta::HardTune tune;       // engine 0 (VER1)
     ta::ClassicTune classic;  // engine 1
     ta::VocalChain chain;     // engine 2 (mode3), level 1 = ON by default
+    ta::VocalChain mix;       // mode3's chain without its tuner, after engines 0/1 (version 11)
+    int mixLevel = 0;         // 0 = no mix
     ta::fx::NoiseGate gate;   // in front of every engine (version 8), off by default
     bool gateOn = false;
     int engine = 0;
@@ -39,12 +41,16 @@ struct ta_tuner {
         if (engine == 2) chain.process(x, y, n);
         else if (engine == 1) classic.process(x, y, n);
         else tune.process(x, y, n);
+        if (mixing()) mix.process(y, y, n);
     }
+    // A tuning mode3 chain already is the mix.
+    bool mixing() const { return mixLevel > 0 && !(engine == 2 && chain.level() > 0); }
     const ta::TuneState& state() const {
         return engine == 2 ? chain.state() : engine == 1 ? classic.state() : tune.state();
     }
     std::int64_t latency() const {
-        return engine == 2 ? chain.latency() : engine == 1 ? classic.latency() : tune.latency();
+        return (engine == 2 ? chain.latency() : engine == 1 ? classic.latency() : tune.latency()) +
+               (mixing() ? mix.latency() : 0);
     }
     int keyTonic() const { return engine == 2 ? chain.keyTonic() : engine == 1 ? classic.keyTonic() : tune.keyTonic(); }
 };
@@ -64,7 +70,7 @@ ta::ClassicParams toClassic(const ta_classic_params& p) {
 
 extern "C" {
 
-int ta_version(void) { return 10; }
+int ta_version(void) { return 11; }
 
 ta_tuner* ta_create(double sample_rate) {
     if (!(sample_rate >= 8000 && sample_rate <= 192000)) return nullptr;
@@ -82,6 +88,7 @@ void ta_reset(ta_tuner* t) {
     t->tune.reset();
     t->classic.reset();
     t->chain.reset();
+    t->mix.reset();
     t->gate.reset();
 }
 int64_t ta_latency(const ta_tuner* t) { return t ? t->latency() : 0; }
@@ -115,7 +122,15 @@ void ta_set_level(ta_tuner* t, int32_t level) {
 }
 
 void ta_set_level_hint(ta_tuner* t, float voiced_rms_dbfs) {
-    if (t) t->chain.setLevelHint(voiced_rms_dbfs);
+    if (!t) return;
+    t->chain.setLevelHint(voiced_rms_dbfs);
+    t->mix.setLevelHint(voiced_rms_dbfs);
+}
+
+void ta_set_mix(ta_tuner* t, int32_t level) {
+    if (!t || level < 0 || level > 2) return;
+    t->mixLevel = level;
+    if (level) t->mix.setLevel(level);
 }
 
 void ta_set_gate(ta_tuner* t, int32_t on) {
@@ -247,6 +262,11 @@ void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor) {
 void ta_monitor_set_out_of_key(int32_t on) {
     std::lock_guard<std::mutex> lock(g_lock);
     if (g_engine) g_engine->setOutOfKey(on != 0);
+}
+
+void ta_monitor_set_mix(int32_t level) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (g_engine && level >= 0 && level <= 2) g_engine->setMix(level);
 }
 
 void ta_monitor_set_engine(int32_t engine) {

@@ -450,6 +450,8 @@ struct Engine::Impl {
     std::unique_ptr<HardTune> tuner;       // engine 0 (VER1)
     std::unique_ptr<ClassicTune> classic;  // engine 1
     std::unique_ptr<VocalChain> chain;     // engine 2 (mode3); level = the tune level
+    std::unique_ptr<VocalChain> mixChain;  // mode3 without its tuner, after what is heard
+    std::atomic<int> tuneMix{0}, mixNow{0};
     std::atomic<int> tuneLevel{0}, tuneTonic{-1}, tuneMinor{0}, tuneKeyOut{-1}, tuneEngine{0}, tuneLoose{0};
     std::atomic<std::uint32_t> tuneVersion{0};
     std::uint32_t tuneApplied = 0;
@@ -623,6 +625,7 @@ struct Engine::Impl {
                 // The selected tuner always runs so the pitch display works with tuning
                 // off; its output only replaces the voice when a level is on.
                 engines->process(monoOut.data(), levelNow != 0 ? monoOut.data() : monoScratch.data(), frames, levelNow != 0);
+                if (mixNow.load(std::memory_order_relaxed)) mixChain->process(monoOut.data(), monoOut.data(), frames);
                 tuneKeyOut.store(engines->keyTonic(), std::memory_order_relaxed);
                 const auto& ts = engines->state();
                 pitchDetected.store(ts.detectedHz, std::memory_order_relaxed);
@@ -666,7 +669,13 @@ struct Engine::Impl {
         tuner->setOutOfKey(loose);
         classic->setOutOfKey(loose);
         chain->setOutOfKey(loose);
-        engines->select(tuneEngine.load(std::memory_order_relaxed));
+        const int engine = tuneEngine.load(std::memory_order_relaxed);
+        engines->select(engine);
+        const int mix = tuneMix.load(std::memory_order_relaxed);
+        const int mixing = mix > 0 && !(engine == 2 && level > 0) ? mix : 0;
+        if (mixing && !mixNow.load(std::memory_order_relaxed)) mixChain->resetKeepLevel();
+        if (mixing) mixChain->setLevel(mixing);
+        mixNow.store(mixing, std::memory_order_relaxed);
     }
 
     void run() {
@@ -740,6 +749,7 @@ bool Engine::start(const EngineConfig& cfg, std::string& error) {
     m.tuner = cfg.tuner ? std::make_unique<HardTune>(static_cast<double>(m.in.info.rate), true) : nullptr;
     m.classic = cfg.tuner ? std::make_unique<ClassicTune>(static_cast<double>(m.in.info.rate)) : nullptr;
     m.chain = cfg.tuner ? std::make_unique<VocalChain>(static_cast<double>(m.in.info.rate)) : nullptr;
+    m.mixChain = cfg.tuner ? std::make_unique<VocalChain>(static_cast<double>(m.in.info.rate), false) : nullptr;
     m.engines = cfg.tuner ? std::make_unique<EngineSwitch>(*m.tuner, *m.classic, *m.chain, static_cast<double>(m.in.info.rate),
                                                            kMaxFrames)
                           : nullptr;
@@ -792,6 +802,12 @@ void Engine::setTune(int level, int tonic, bool minor) {
     m.tuneVersion.fetch_add(1, std::memory_order_release);
 }
 
+void Engine::setMix(int level) {
+    auto& m = *impl_;
+    m.tuneMix.store(level, std::memory_order_relaxed);
+    m.tuneVersion.fetch_add(1, std::memory_order_release);
+}
+
 void Engine::setOutOfKey(bool on) {
     auto& m = *impl_;
     m.tuneLoose.store(on ? 1 : 0, std::memory_order_relaxed);
@@ -820,7 +836,8 @@ std::int64_t Engine::tunerLatencyFrames() const {
     const auto& m = *impl_;
     if (!m.tuner) return 0;
     const int engine = m.tuneEngine.load(std::memory_order_relaxed);
-    return engine == 2 ? m.chain->latency() : engine == 1 ? m.classic->latency() : m.tuner->latency();
+    return (engine == 2 ? m.chain->latency() : engine == 1 ? m.classic->latency() : m.tuner->latency()) +
+           (m.mixNow.load(std::memory_order_relaxed) ? m.mixChain->latency() : 0);
 }
 void Engine::pitch(float& detectedHz, float& targetHz, float& confidence) const {
     detectedHz = impl_->pitchDetected.load(std::memory_order_relaxed);
