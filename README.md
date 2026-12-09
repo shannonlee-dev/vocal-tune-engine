@@ -1,107 +1,109 @@
-# Vocal Tune Engine (Windows, ultra-low latency)
+# Vocal Tune Engine (Windows, 초저지연)
 
-Real-time vocal tune processor for a plain USB microphone and wired headphones.
-Developed in WSL2, built and run as a **native Windows x64 executable** (MSVC, native WASAPI).
+일반 USB 마이크와 유선 헤드폰으로 쓰는 실시간 보컬 튠 엔진이다.
+WSL2에서 개발하고, **네이티브 Windows x64 실행 파일**로 빌드해 실행한다(MSVC, 네이티브 WASAPI).
 
-Status: Phase 0–1 done (environment, measured passthrough). Tune DSP (YIN, chromatic /
-auto-key / manual-key snapping, epoch-aligned causal TD-PSOLA, 11.3 ms look-ahead) and a native
-monitor C API (`src/api/ta_tune.h`) are used by Speaking Recorder's song mode. C API v8 adds an auto-floor noise gate in front of every engine (`ta_set_gate`, `ta_monitor_set_gate`). On the live monitor the same switch also runs a spectral noise reducer (`src/dsp/denoiser.h`, +256 frames of latency) that learns the mic noise while the gate is closed and removes it while the voice holds the gate open. C API v9 adds a backing-track capture (`ta_loopback_*`, `src/platform/windows/process_loopback.cpp`): Windows process loopback of every other app's audio, this process excluded, on the QueryPerformanceCounter timeline. C API v10 adds an out-of-key mode for every engine (`ta_set_out_of_key`, `ta_monitor_set_out_of_key`): with a key in use, a semitone outside it that is held within 30 cents for about 60 ms is kept as the target instead of snapped into the key. It also stamps the monitor's capture tap with the device's capture time (`ta_monitor_tap_start_time`) and fills frames the device lost with silence (`ta_monitor_tap_filled`), so a recording stays on the wall clock next to the loopback track. C API v11 adds the mix (`ta_set_mix`, `ta_monitor_set_mix`): mode3's chain without its tuner (`VocalChain(rate, false)`, 51 frames) after the HardTune or Classic voice, or after the plain voice of mode3 at level 0; a tuning mode3 chain gets nothing extra.
+## 기능
 
-## Build and run (from WSL)
+Speaking Recorder의 노래 모드가 이 엔진의 튠 DSP와 네이티브 모니터 C API(`src/api/ta_tune.h`)를 쓴다.
+
+- **튠 DSP:** YIN 음정 검출, 반음 단위·자동 키·수동 키 스냅, 성문 펄스에 맞춘 인과적 TD-PSOLA, 11.3 ms 선행 분석.
+- **C API v8, 노이즈 게이트:** 모든 엔진 앞에 바닥 소음을 자동으로 따라가는 노이즈 게이트가 붙는다(`ta_set_gate`, `ta_monitor_set_gate`). 라이브 모니터에서는 같은 스위치로 스펙트럼 노이즈 제거(`src/dsp/denoiser.h`, 지연 +256 프레임)도 돈다. 게이트가 닫혀 있는 동안 마이크 잡음을 배우고, 목소리가 게이트를 열고 있는 동안 그 잡음을 뺀다.
+- **C API v9, 반주(MR) 캡처:** `ta_loopback_*`, `src/platform/windows/process_loopback.cpp`. Windows 프로세스 루프백으로 이 프로세스를 뺀 다른 모든 앱의 소리를 QueryPerformanceCounter 시간축에 맞춰 녹음한다.
+- **C API v10, 키 밖 음 허용:** 모든 엔진에서 쓸 수 있다(`ta_set_out_of_key`, `ta_monitor_set_out_of_key`). 키가 정해져 있을 때 키 밖의 반음을 30센트 안에서 약 60 ms 유지하면, 키 안으로 끌어당기지 않고 그 음을 목표로 삼는다.
+- **C API v10, 녹음 시각 기록:** 모니터의 녹음 탭에 장치가 소리를 받은 시각을 찍고(`ta_monitor_tap_start_time`), 장치가 놓친 프레임은 무음으로 채운다(`ta_monitor_tap_filled`). 그래서 녹음이 반주 트랙과 같은 실제 시간축에 남는다.
+- **C API v11, 믹스:** `ta_set_mix`, `ta_monitor_set_mix`. mode3 체인에서 튠 단계만 뺀 것(`VocalChain(rate, false)`, 51 프레임)을 붙인다. 붙는 자리는 셋 중 하나다:
+  - HardTune 출력 뒤
+  - Classic 출력 뒤
+  - mode3 레벨 0일 때의 생목소리 뒤
+
+  튠 중인 mode3 체인에는 아무것도 더 붙지 않는다.
+
+## 빌드와 실행 (WSL에서)
 
 ```bash
-scripts/test-dsp-wsl.sh            # pure DSP tests with g++ (Linux ELF, never shipped)
-scripts/build-windows.sh           # MSVC + VS-bundled CMake/Ninja -> dist/*.exe (PE checked)
+scripts/test-dsp-wsl.sh            # g++로 순수 DSP 테스트 (Linux ELF, 배포하지 않음)
+scripts/build-windows.sh           # MSVC + VS 번들 CMake/Ninja -> dist/*.exe (PE 형식 확인)
 scripts/run-windows.sh trap_passthrough list
-scripts/run-windows.sh trap_passthrough probe        # device capabilities, queried from drivers
+scripts/run-windows.sh trap_passthrough probe        # 드라이버에 직접 물어본 장치 성능
 scripts/run-windows.sh trap_passthrough run --in 1 --out 5 --mode exclusive --seconds 10
-#   --monitor   actually hear yourself (output is muted by default: feedback protection)
-#   --measure   acoustic loopback: plays clicks, hold a headphone cup to the mic, low volume
-#   --period N  request N-frame periods (clamped to what the device supports)
-#   --json F    machine-readable results
+#   --monitor   실제로 내 소리를 듣는다 (하울링 방지를 위해 기본은 출력 음소거)
+#   --measure   음향 루프백 측정: 클릭을 재생한다. 헤드폰 한쪽을 마이크에 대고 볼륨은 낮게
+#   --period N  N 프레임 주기를 요청 (장치가 지원하는 범위로 맞춰짐)
+#   --json F    기계가 읽을 수 있는 결과 파일
+#   --engine 0|1|2 --level 0|1|2 [--mix 0|1|2]   라이브 튠 엔진 실행
 ```
 
-Requirements on the Windows side: Visual Studio 2022 with the "Desktop development with C++"
-workload. CMake and Ninja come bundled with it. The source is mirrored to
-`%LOCALAPPDATA%\VocalTuneEngine\src` for building, because MSVC and Ninja are slow and unreliable
-on `\\wsl.localhost` paths. The `.exe` uses the static CRT, so the target PC needs no WSL and no
-VC++ redistributable.
+Windows 쪽에는 "Desktop development with C++" 워크로드가 설치된 Visual Studio 2022가 있어야 한다. CMake와 Ninja는 Visual Studio에 들어 있다.
 
-GUI decision: no JUCE. Its free tiers are AGPLv3, or come with revenue-capped and splash-screen
-terms. The GUI phase will use Win32 + Dear ImGui (MIT).
+빌드는 소스를 `%LOCALAPPDATA%\VocalTuneEngine\src`에 복사해서 한다. `\\wsl.localhost` 경로에서는 MSVC와 Ninja가 느리고 불안정하기 때문이다. `.exe`는 정적 CRT를 쓰므로, 실행하는 PC에 WSL이나 VC++ 재배포 패키지가 없어도 된다.
 
-## Layout
+GUI 결정: JUCE는 쓰지 않는다. 무료 라이선스가 AGPLv3이거나, 매출 상한과 스플래시 화면 조건이 붙기 때문이다. GUI를 만들게 되면 Win32 + Dear ImGui(MIT)를 쓴다.
+
+## 폴더 구성
 
 ```text
-src/dsp/               pure, allocation-free DSP (SPSC ring, drift compensation)      - WSL-testable
-src/diagnostics/       timing percentiles, loopback click generator / onset detector  - WSL-testable
-src/platform/windows/  WASAPI engine: exclusive / IAudioClient3 / shared, MMCSS, events
-src/app/               trap_passthrough CLI (Phase 1 tool)
-src/pitch, src/gui     (Phase 2+, empty)
-tests/                 test_dsp.cpp (ring, threading, drift +/-300 ppm, probe accuracy, percentiles)
+src/dsp/               순수 DSP, 실행 중 메모리 할당 없음 - WSL에서 테스트 가능
+                       (튠 엔진, 보컬 체인, 노이즈 게이트/제거, SPSC 링, 클럭 차이 보정)
+src/pitch/             YIN 음정 검출기
+src/diagnostics/       시간 백분위, 루프백 클릭 생성기 / 시작점 검출기 - WSL에서 테스트 가능
+src/api/               C ABI DLL (ta_tune.dll)
+src/platform/windows/  WASAPI 엔진(exclusive / IAudioClient3 / shared, MMCSS, 이벤트), 프로세스 루프백
+src/app/               trap_passthrough 명령줄 도구
+tests/                 DSP, 튠, Classic, 보컬 체인 테스트
 scripts/               build-windows.sh/.ps1, run-windows.sh, test-dsp-wsl.sh
 ```
 
-## Audio thread rules (enforced by design)
+## 오디오 스레드 규칙 (설계로 강제)
 
-One event-driven thread (`WaitForMultipleObjects` on capture + render events), MMCSS "Pro Audio"
-at critical priority. No allocation, no locks, no I/O and no logging on it: every buffer is created in
-`Engine::start()`. Stats go out through atomics. Execution-time samples go into a preallocated
-array, and percentiles are computed later on the main thread.
+캡처와 렌더 이벤트를 `WaitForMultipleObjects`로 기다리는 이벤트 구동 스레드 하나만 쓴다. MMCSS "Pro Audio" 클래스의 critical 우선순위로 돈다.
 
-Independent clocks: a FIFO sits between capture and render, and its target is one capture period.
-A slow fill-level average (about 500 periods) skips or repeats one frame when the clocks
-really drift. This adds no buffering, unlike a resampler.
+- 이 스레드에서는 메모리 할당, 락, 입출력, 로그를 하지 않는다. 버퍼는 모두 `Engine::start()`에서 만든다.
+- 통계는 atomic 변수로 내보낸다.
+- 실행 시간 샘플은 미리 할당한 배열에 넣고, 백분위는 나중에 메인 스레드에서 계산한다.
 
-## Phase 1 results, this PC (2026-11-19)
+클럭이 서로 다른 장치: 캡처와 렌더 사이에 FIFO가 있고, 목표 수위는 캡처 한 주기다. FIFO 수위의 느린 평균(약 500 주기)을 보다가 클럭이 실제로 어긋나면 한 프레임을 건너뛰거나 반복한다. 리샘플러와 달리 버퍼가 늘지 않는다.
 
-Devices: `마이크(USB Advanced Audio Device)` -> `스피커(USB Advanced Audio Device)` (USB headset).
+## 1단계 결과, 이 PC (2026-11-19)
 
-What the drivers report (`probe`, every device on this PC):
+장치: `마이크(USB Advanced Audio Device)` -> `스피커(USB Advanced Audio Device)` (USB 헤드셋).
 
-| | value |
+드라이버가 알려준 값 (`probe`, 이 PC의 모든 장치):
+
+| 항목 | 값 |
 |---|---|
-| IAudioClient3 low-latency shared | **not supported** (engine period min = default = 480 fr / 10 ms) |
-| Exclusive minimum device period | **144 frames = 3.00 ms** |
-| 32 / 64 / 128-frame buffers | **not possible** with these drivers (below the 3 ms minimum) |
-| 256-frame buffer | works (5.33 ms) |
-| USB mic / headset exclusive format | 48 kHz, 2 ch, int16 |
+| IAudioClient3 저지연 shared 모드 | **지원 안 함** (엔진 주기 최소 = 기본 = 480 프레임 / 10 ms) |
+| exclusive 최소 장치 주기 | **144 프레임 = 3.00 ms** |
+| 32 / 64 / 128 프레임 버퍼 | 이 드라이버로는 **불가능** (최소 3 ms보다 짧음) |
+| 256 프레임 버퍼 | 됨 (5.33 ms) |
+| USB 마이크 / 헤드셋 exclusive 포맷 | 48 kHz, 2 ch, int16 |
 
-Passthrough comparison. Output was muted, so this measures the software side only.
+패스스루 비교. 출력을 음소거했으므로 소프트웨어 쪽만 잰 값이다.
 
-| | exclusive 144 fr | exclusive 256 fr | standard shared |
+| 항목 | exclusive 144 프레임 | exclusive 256 프레임 | 일반 shared |
 |---|---|---|---|
-| period (API) | 3.00 ms | 5.33 ms | 10.00 ms (buffer 22 ms) |
-| software buffering **estimate** (capture period + FIFO + output queue) | **9.0 ms** | 16.0 ms | 30.0 ms |
-| callback p50 / p99 / max (**measured**) | 29 / 113 / 1110 us | 33 / 1014 / 1085 us | 9 / 35 / 54 us |
-| glitches over 20-30 s (**measured**) | **0** | 0 | 0 |
-| clock drift mic vs headset (**measured**) | 0.0 ppm (same USB device clock) | 0.0 ppm | 0.0 ppm |
+| 주기 (API) | 3.00 ms | 5.33 ms | 10.00 ms (버퍼 22 ms) |
+| 소프트웨어 버퍼링 **추정** (캡처 주기 + FIFO + 출력 큐) | **9.0 ms** | 16.0 ms | 30.0 ms |
+| 콜백 p50 / p99 / 최대 (**측정**) | 29 / 113 / 1110 us | 33 / 1014 / 1085 us | 9 / 35 / 54 us |
+| 20-30초 동안 끊김 (**측정**) | **0** | 0 | 0 |
+| 마이크와 헤드셋의 클럭 차이 (**측정**) | 0.0 ppm (같은 USB 장치 클럭) | 0.0 ppm | 0.0 ppm |
 
-Choice: **exclusive mode, 144-frame periods.** It's the smallest buffer these drivers allow,
-stable over 30 s, and the worst-case callback uses 37% of the period budget. Exclusive mode
-locks the mic and headset for other apps while running. Shared mode is the automatic fallback.
+선택: **exclusive 모드, 144 프레임 주기.** 이 드라이버가 허용하는 가장 작은 버퍼이고, 30초 동안 안정적이었으며, 최악의 콜백도 주기 시간의 37%만 썼다.
 
-### End-to-end latency: UNVERIFIED
+exclusive 모드는 실행하는 동안 마이크와 헤드셋을 다른 앱이 쓰지 못하게 잡는다. 실패하면 자동으로 shared 모드로 넘어간다.
 
-The 9 ms above is an **estimate of software buffering only**. It excludes USB transfer, ADC/DAC,
-and driver-internal buffers. The real number needs the acoustic loopback test:
+### 전체 지연: 미검증
 
-1. Put the headset on the desk with one ear cup pressed against the microphone. Set system volume low.
-2. `scripts/run-windows.sh trap_passthrough run --in 1 --out 5 --mode exclusive --measure --seconds 10`
-3. The tool plays a click every 0.5 s and timestamps when each click is written to the output
-   and when it is read back from the microphone, both on the QueryPerformanceCounter clock.
-   It reports the median round trip and `round trip + FIFO = live monitoring latency`.
+위의 9 ms는 **소프트웨어 버퍼링만 추정한 값**이다. USB 전송, ADC/DAC, 드라이버 내부 버퍼는 빠져 있다. 실제 값은 음향 루프백 측정으로 알아내야 한다.
 
-The click detector itself is verified in `tests/test_dsp.cpp` (onset within 1 frame for known delays).
-The hardware measurement has not been run yet.
+1. 헤드셋을 책상에 놓고 한쪽 이어컵을 마이크에 붙인다. 시스템 볼륨은 낮게 한다.
+2. `scripts/run-windows.sh trap_passthrough run --in 1 --out 5 --mode exclusive --measure --seconds 10`을 실행한다.
+3. 도구가 0.5초마다 클릭을 재생한다. 클릭을 출력에 쓴 시각과 마이크로 다시 읽은 시각을 둘 다 QueryPerformanceCounter 클럭으로 기록한다. 그리고 왕복 시간의 중앙값과 `왕복 + FIFO = 라이브 모니터링 지연`을 보여준다.
 
-## Next: Phase 2
+클릭 검출기 자체는 `tests/test_dsp.cpp`에서 검증했다. 알려진 지연에 대해 시작점을 1 프레임 안으로 찾는다. 하드웨어 측정은 아직 돌리지 않았다.
 
-Causal pitch detector (YIN vs MPM) as a pure module in `src/pitch/`, tested on synthetic tones in
-WSL. Its analysis window is managed independently of the 144-frame callback.
+## 라이선스
 
-## License
+MIT. `LICENSE` 파일을 보라.
 
-MIT — see `LICENSE`. Auto-Tune is a trademark of Antares Audio Technologies; this
-project implements its own pitch correction and is not affiliated with Antares or
-any product named in the documentation.
+Auto-Tune은 Antares Audio Technologies의 상표다. 이 프로젝트는 음정 보정을 독자적으로 구현했고, Antares나 문서에 나오는 어떤 제품과도 관계가 없다.
