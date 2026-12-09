@@ -1,4 +1,4 @@
-// Hard-tune DSP: pitch snapping accuracy, unvoiced transparency, fixed latency.
+// VER1 tune DSP: pitch snapping accuracy, unvoiced transparency, fixed latency.
 #include <algorithm>
 #include <chrono>
 #include <cmath>

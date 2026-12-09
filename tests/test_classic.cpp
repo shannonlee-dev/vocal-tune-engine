@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "api/ta_autotune.h"
+#include "api/ta_tune.h"
 #include "dsp/classic_tune.h"
 #include "dsp/cycle_shifter.h"
 #include "dsp/engine_switch.h"
@@ -543,7 +543,7 @@ static void classic_short_dropouts_keep_the_note() {
 
 static void classic_hard_vibrato_flips() {
     // +-60c around the midpoint between A3 and A#3, tau 0, no vibrato ignoring: the
-    // target follows the raw pitch across the boundary (the intended hard-tune warble).
+    // target follows the raw pitch across the boundary (the intended instant-retune warble).
     auto r = vibratoRun(classic(0, 0, 0, 3, false), 50.0, 60.0);
     double lo = 1e9, hi = 0;
     for (std::size_t i = 0; i < r.target.size(); ++i)

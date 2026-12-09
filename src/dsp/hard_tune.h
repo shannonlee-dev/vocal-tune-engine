@@ -1,4 +1,4 @@
-// Real-time hard-tune: YIN pitch detection -> chromatic snap -> causal TD-PSOLA.
+// Real-time tune (VER1): YIN pitch detection -> chromatic snap -> causal TD-PSOLA.
 //
 // Fixed algorithmic latency of latency() samples (1024 @ 48 kHz = 21.3 ms).
 // PSOLA re-spaces pitch-synchronous grains, so pitch changes while duration and
@@ -72,7 +72,7 @@ public:
 
     std::int64_t latency() const { return latency_; }
 
-    // 0 = chromatic hard tune (every semitone allowed).
+    // 0 = chromatic tune (every semitone allowed).
     // 1 = maximum: the key is detected from what is being sung and the voice snaps
     //     only to that key's 7 notes, so it jumps in bigger, more robotic steps.
     //     Until a key is clear (about 2 s of singing) it stays chromatic.

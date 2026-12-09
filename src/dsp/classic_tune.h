@@ -1,5 +1,5 @@
-// Classic pitch correction (Auto-Tune style, reconstructed from US 5,973,252 and the
-// Antares manuals): period detector -> nearest scale note -> retune smoothing -> CycleShifter.
+// Classic pitch correction (the retune scheme of the expired patent US 5,973,252):
+// period detector -> nearest scale note -> retune smoothing -> CycleShifter.
 //
 // Detector (patent structure). The analysis copy of the input is high-passed (40 Hz) and
 // low-passed (4th-order Butterworth at rate/32). For a lag L the newest N samples are

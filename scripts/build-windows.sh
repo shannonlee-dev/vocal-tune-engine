@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 win_local=$(cmd.exe /c "echo %LOCALAPPDATA%" 2>/dev/null | tr -d '\r')
-mirror_unix="$(wslpath "$win_local")/TrapAutoTune/src"
+mirror_unix="$(wslpath "$win_local")/VocalTuneEngine/src"
 mkdir -p "$mirror_unix"
 rsync -a --delete --exclude build --exclude dist --exclude .git ./ "$mirror_unix/" 2>/dev/null \
   || { rm -rf "${mirror_unix:?}"/*; cp -r CMakeLists.txt src tests benchmarks scripts "$mirror_unix/"; }

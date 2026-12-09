@@ -1,2 +1,11 @@
 build/
 dist/
+# Never commit recordings or songs
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.aac
+*.opus
+*.webm

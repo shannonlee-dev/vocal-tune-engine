@@ -1,5 +1,5 @@
 // Classic pitch shifter: variable-rate resampling with whole-cycle repeat/drop
-// (the Auto-Tune scheme of US 5,973,252).
+// (the scheme of the expired patent US 5,973,252).
 //
 // Input is written at W; a fractional read pointer R advances by `ratio` per sample
 // and is read with a 16-tap Blackman-windowed sinc. Reading faster than writing

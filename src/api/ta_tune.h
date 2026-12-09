@@ -1,4 +1,4 @@
-// C ABI for embedding the hard-tune DSP (e.g. Python ctypes in Speaking Recorder).
+// C ABI for embedding the tune DSP (e.g. Python ctypes in Speaking Recorder).
 #pragma once
 #include <stdint.h>
 
@@ -21,7 +21,7 @@ TA_API ta_tuner* ta_create_ex(double sample_rate, int32_t low_latency);
 TA_API void ta_destroy(ta_tuner* t);
 TA_API void ta_reset(ta_tuner* t);
 TA_API int64_t ta_latency(const ta_tuner* t);  // fixed algorithmic delay, frames
-// 0 = standard hard tune, 1 = maximum (version >= 2).
+// 0 = standard tune, 1 = maximum (version >= 2).
 TA_API void ta_set_strength(ta_tuner* t, float strength);
 // Beat key (version >= 3): tonic 0..11 (C=0, C#=1 ... B=11), minor 0/1; tonic -1 = automatic.
 TA_API void ta_set_key(ta_tuner* t, int32_t tonic, int32_t minor);
@@ -36,7 +36,7 @@ TA_API void ta_process_f32(ta_tuner* t, const float* in, float* out, int32_t fra
 TA_API void ta_state(const ta_tuner* t, float* detected_hz, float* target_hz, float* confidence);
 
 /* ---- Engine selection (version >= 6) ---------------------------------------------
- * 0 = VER1 hard tune (default; unchanged), 1 = Classic (Auto-Tune style retune),
+ * 0 = VER1 tune (default; unchanged), 1 = Classic (smoothed retune toward the note),
  * 2 = mode3 vocal chain (version >= 7, see below).
  * ta_process_*, ta_latency, ta_state and ta_key follow the selected engine; ta_set_key
  * applies to all; ta_set_strength only affects engine 0 (Classic uses its parameters).

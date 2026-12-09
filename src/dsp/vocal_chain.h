@@ -12,7 +12,7 @@
 //
 // All preset values live in VocalChain::preset() and the constants below.
 //
-// Levels: 1 = ON (natural), 2 = MAX (hard tune, more leveling, delay), 0 = off: the output
+// Levels: 1 = ON (natural), 2 = MAX (instant tune, more leveling, delay), 0 = off: the output
 // is the input delayed by latency(), bit for bit. The chain keeps running at level 0 (the
 // AutoLevel and the expander's noise floor stay current), and a change between off and on
 // crossfades over 5 ms. ON <-> MAX ramps the delay send and the make-up gain over 5 ms;
@@ -194,7 +194,7 @@ public:
 
     static Preset preset(int level) {
         Preset p{};
-        if (level >= 2) {  // MAX: hard tune (old VER3 MAX), more leveling, delay
+        if (level >= 2) {  // MAX: instant tune (old VER3 MAX), more leveling, delay
             p.tune.retuneMs = 0;
             p.tune.humanize = 0;
             p.tune.flex = 0;

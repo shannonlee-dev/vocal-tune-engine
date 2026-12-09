@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(TrapAutoTune LANGUAGES CXX)
+project(VocalTuneEngine LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,8 +32,8 @@ if(WIN32)
 
   add_executable(trap_passthrough src/app/passthrough_main.cpp)
   target_link_libraries(trap_passthrough PRIVATE ta_wasapi)
-  # Hard-tune DSP as a self-contained DLL (static CRT) for other apps via the C ABI.
-  add_library(ta_autotune SHARED src/api/ta_autotune.cpp)
-  target_link_libraries(ta_autotune PRIVATE ta_dsp ta_wasapi)
+  # Tune DSP as a self-contained DLL (static CRT) for other apps via the C ABI.
+  add_library(ta_tune SHARED src/api/ta_tune.cpp)
+  target_link_libraries(ta_tune PRIVATE ta_dsp ta_wasapi)
 
 endif()

@@ -1,11 +1,11 @@
-# Trap Hard-Tune (Windows, ultra-low latency)
+# Vocal Tune Engine (Windows, ultra-low latency)
 
-Real-time hard-tune vocal processor for a plain USB microphone and wired headphones.
+Real-time vocal tune processor for a plain USB microphone and wired headphones.
 Developed in WSL2, built and run as a **native Windows x64 executable** (MSVC, native WASAPI).
 
-Status: Phase 0–1 done (environment, measured passthrough). Hard-tune DSP (YIN, chromatic /
+Status: Phase 0–1 done (environment, measured passthrough). Tune DSP (YIN, chromatic /
 auto-key / manual-key snapping, epoch-aligned causal TD-PSOLA, 11.3 ms look-ahead) and a native
-monitor C API (`src/api/ta_autotune.h`) are used by Speaking Recorder's song mode. C API v8 adds an auto-floor noise gate in front of every engine (`ta_set_gate`, `ta_monitor_set_gate`). On the live monitor the same switch also runs a spectral noise reducer (`src/dsp/denoiser.h`, +256 frames of latency) that learns the mic noise while the gate is closed and removes it while the voice holds the gate open. C API v9 adds a backing-track capture (`ta_loopback_*`, `src/platform/windows/process_loopback.cpp`): Windows process loopback of every other app's audio, this process excluded, on the QueryPerformanceCounter timeline. C API v10 adds an out-of-key mode for every engine (`ta_set_out_of_key`, `ta_monitor_set_out_of_key`): with a key in use, a semitone outside it that is held within 30 cents for about 60 ms is kept as the target instead of snapped into the key. It also stamps the monitor's capture tap with the device's capture time (`ta_monitor_tap_start_time`) and fills frames the device lost with silence (`ta_monitor_tap_filled`), so a recording stays on the wall clock next to the loopback track. C API v11 adds the mix (`ta_set_mix`, `ta_monitor_set_mix`): mode3's chain without its tuner (`VocalChain(rate, false)`, 51 frames) after the HardTune or Classic voice, or after the plain voice of mode3 at level 0; a tuning mode3 chain gets nothing extra.
+monitor C API (`src/api/ta_tune.h`) are used by Speaking Recorder's song mode. C API v8 adds an auto-floor noise gate in front of every engine (`ta_set_gate`, `ta_monitor_set_gate`). On the live monitor the same switch also runs a spectral noise reducer (`src/dsp/denoiser.h`, +256 frames of latency) that learns the mic noise while the gate is closed and removes it while the voice holds the gate open. C API v9 adds a backing-track capture (`ta_loopback_*`, `src/platform/windows/process_loopback.cpp`): Windows process loopback of every other app's audio, this process excluded, on the QueryPerformanceCounter timeline. C API v10 adds an out-of-key mode for every engine (`ta_set_out_of_key`, `ta_monitor_set_out_of_key`): with a key in use, a semitone outside it that is held within 30 cents for about 60 ms is kept as the target instead of snapped into the key. It also stamps the monitor's capture tap with the device's capture time (`ta_monitor_tap_start_time`) and fills frames the device lost with silence (`ta_monitor_tap_filled`), so a recording stays on the wall clock next to the loopback track. C API v11 adds the mix (`ta_set_mix`, `ta_monitor_set_mix`): mode3's chain without its tuner (`VocalChain(rate, false)`, 51 frames) after the HardTune or Classic voice, or after the plain voice of mode3 at level 0; a tuning mode3 chain gets nothing extra.
 
 ## Build and run (from WSL)
 
@@ -23,7 +23,7 @@ scripts/run-windows.sh trap_passthrough run --in 1 --out 5 --mode exclusive --se
 
 Requirements on the Windows side: Visual Studio 2022 with the "Desktop development with C++"
 workload. CMake and Ninja come bundled with it. The source is mirrored to
-`%LOCALAPPDATA%\TrapAutoTune\src` for building, because MSVC and Ninja are slow and unreliable
+`%LOCALAPPDATA%\VocalTuneEngine\src` for building, because MSVC and Ninja are slow and unreliable
 on `\\wsl.localhost` paths. The `.exe` uses the static CRT, so the target PC needs no WSL and no
 VC++ redistributable.
 
@@ -102,6 +102,6 @@ WSL. Its analysis window is managed independently of the 144-frame callback.
 
 ## License
 
-MIT — see `LICENSE`. Auto-Tune/AutoTune is a trademark of Antares Audio Technologies; this
-project implements its own hard-tune pitch correction and is not affiliated with Antares or
+MIT — see `LICENSE`. Auto-Tune is a trademark of Antares Audio Technologies; this
+project implements its own pitch correction and is not affiliated with Antares or
 any product named in the documentation.
