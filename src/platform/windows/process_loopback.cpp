@@ -218,8 +218,14 @@ struct ProcessLoopback::Impl {
                 UINT64 qpc = 0;
                 if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, &qpc))) return;
                 const double now = qpcSeconds();
-                const double stamp = qpc * 1e-7;  // 100 ns units of the QPC clock
-                if (qpc && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) && stamp <= now + 1.0) {
+                // The packet's capture time (100 ns units of the QPC clock); without a usable
+                // stamp, its arrival time less its length.
+                double stamp = qpc * 1e-7;
+                if (!qpc || (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || stamp > now + 0.05 ||
+                    stamp < now - 1.0) {
+                    stamp = now - static_cast<double>(frames) / kRate;
+                }
+                {
                     const auto at = static_cast<std::int64_t>((stamp - startSeconds) * kRate);
                     std::int64_t have;
                     {
