@@ -144,6 +144,26 @@ TA_API double ta_loopback_start_time(void);
 TA_API int32_t ta_loopback_read(int16_t* out, int32_t max_frames);  /* returns frames */
 TA_API uint64_t ta_loopback_dropped(void);  /* frames lost to a reader 10 s behind */
 
+/* ---- Out-of-key notes (version >= 10) -----------------------------------------------
+ * With a key in use (manual, or VER1 MAX's detected key), a semitone outside the key that
+ * is sung within 30 cents of its centre for about 60 ms is taken as meant: it becomes the
+ * target (tuned to that semitone) and is held while the voice stays on it. Glides passing
+ * through are too short to count. Off by default (strict key); no effect while chromatic.
+ * Applies to every engine of the tuner / of the running monitor (call again after
+ * ta_monitor_start). */
+TA_API void ta_set_out_of_key(ta_tuner* t, int32_t on);
+TA_API void ta_monitor_set_out_of_key(int32_t on);
+
+/* ---- Capture tap timing (version >= 10) ---------------------------------------------
+ * ta_monitor_read's frames follow the device clock: frames the device lost (a capture
+ * discontinuity) come as silence (at most 1 s per gap). Frame k read since
+ * ta_monitor_tap(1) was captured at ta_monitor_tap_start_time() + k / rate seconds on the
+ * QueryPerformanceCounter clock (time.perf_counter on Windows), as the device stamped the
+ * first packet; 0 until that packet arrives or without a monitor.
+ * ta_monitor_tap_filled: silent frames put in so far for this monitor. */
+TA_API double ta_monitor_tap_start_time(void);
+TA_API uint64_t ta_monitor_tap_filled(void);
+
 #ifdef __cplusplus
 }
 #endif

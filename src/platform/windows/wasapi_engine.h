@@ -82,6 +82,8 @@ public:
     // mode3 chain's preset); tonic -1 = auto key.
     // Lock-free: the audio thread applies the change at its next period.
     void setTune(int level, int tonic, bool minor);
+    // Out-of-key notes held on purpose pass in every engine (see HardTune::setOutOfKey).
+    void setOutOfKey(bool on);
     // Tuner engine: 0 = HardTune (VER1, default), 1 = ClassicTune, 2 = VocalChain (mode3).
     // Only the selected engine runs; a switch resets the new one (the chain keeps its
     // AutoLevel gain), holds the old one for the new one's latency, then crossfades 5 ms
@@ -97,6 +99,11 @@ public:
     void setCaptureTap(bool on);
     std::size_t readCapture(float* out, std::size_t maxFrames);
     std::uint64_t tapDropped() const;
+    // QPC seconds (time.perf_counter on Windows) of the first frame tapped since the tap was
+    // switched on, as the device stamped it; 0 until it arrives.
+    double tapStartTime() const;
+    // Silent frames put into the tap in place of frames the device lost.
+    std::uint64_t tapFilledFrames() const;
     double qpcFrequency() const;
 
     struct Timing { std::uint64_t count; double p50, p95, p99, max, mean; };

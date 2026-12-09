@@ -263,6 +263,7 @@ public:
     int level() const { return level_; }
 
     void setKey(int tonic, bool minor) { tune_.setKey(tonic, minor); }
+    void setOutOfKey(bool on) { tune_.setOutOfKey(on); }
 
     // Start the AutoLevel from a known voiced RMS (file renders: the whole take, high-passed
     // at 90 Hz like the AutoLevel input, frames within 20 dB of its loud end).

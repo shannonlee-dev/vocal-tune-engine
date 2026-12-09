@@ -122,6 +122,16 @@ public:
     // Natural minor uses its relative major's notes.
     void setKey(int tonic, bool minor) { key_ = tonic < 0 ? -1 : ((tonic % 12) + (minor ? 3 : 0)) % 12; }
 
+    // Out-of-key notes (C API v10): with a key set, a semitone outside it sung within
+    // kLooseCents of its centre for kLooseMs is taken as meant and becomes the target, held
+    // while the voice stays on it. Off by default (strict key).
+    void setOutOfKey(bool on) {
+        if (on == loose_) return;
+        loose_ = on;
+        looseNote_ = kNoNote;
+        looseRun_ = 0;
+    }
+
     // Major-scale tonic pitch class of the manual key, or -1 when chromatic.
     int keyTonic() const { return key_; }
 
@@ -389,7 +399,20 @@ private:
 
         const int nearest = nearestActive(cv);
         const auto dist = [&](int note) { return std::fabs(cv - 100.0 * note); };
-        if (note_ == kNoNote || !active(note_) || dist(nearest) + params_.hysteresisCents < dist(note_)) {
+        const int chromatic = static_cast<int>(std::lround(cv / 100.0));
+        if (loose_ && key_ >= 0 && !active(chromatic) && dist(chromatic) <= kLooseCents) {
+            looseRun_ = chromatic == looseNote_ ? looseRun_ + kHop : kHop;
+            looseNote_ = chromatic;
+        } else {
+            looseRun_ = 0;
+            looseNote_ = kNoNote;
+        }
+        const bool holdingOut = loose_ && note_ != kNoNote && !active(note_) && dist(note_) < 50.0;
+        if (loose_ && looseRun_ >= looseN_) {
+            if (looseNote_ != note_) held_ = 0;
+            note_ = looseNote_;
+        } else if (!holdingOut &&
+                   (note_ == kNoNote || !active(note_) || dist(nearest) + params_.hysteresisCents < dist(note_))) {
             if (nearest != note_) held_ = 0;
             note_ = nearest;
         }
@@ -461,6 +484,11 @@ private:
     double coef_ = 0, coefHuman_ = 0;
     int key_ = -1;
     int note_ = kNoNote;
+    static constexpr double kLooseCents = 30.0;
+    bool loose_ = false;
+    int looseNote_ = kNoNote;
+    std::int64_t looseRun_ = 0;  // samples sung on looseNote_
+    const std::int64_t looseN_ = static_cast<std::int64_t>(rate_ * 0.060);
     std::int64_t held_ = 0;
     double centre1_ = 0, centre2_ = 0;
     std::int64_t far_ = 0;  // samples the raw pitch has been kNoteChangeCents from the note

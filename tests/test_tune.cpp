@@ -229,12 +229,13 @@ static void max_turns_a_slide_into_steps() {
 }
 
 // Manual beat key: active from the first note, and major vs minor really differ.
-static double tunedMidi(double sungMidi, int tonic, bool minor, float strength) {
+static double tunedMidi(double sungMidi, int tonic, bool minor, float strength, bool outOfKey = false) {
     auto x = tone(440.0 * std::pow(2.0, (sungMidi - 69) / 12), 0.8);
     std::vector<float> y(x.size());
     ta::HardTune tune(kRate);
     tune.setStrength(strength);
     tune.setKey(tonic, minor);
+    tune.setOutOfKey(outOfKey);
     tune.process(x.data(), y.data(), x.size());
     return 69 + 12 * std::log2(measureHz(y, static_cast<std::size_t>(0.5 * kRate)) / 440.0);
 }
@@ -258,6 +259,52 @@ static void manual_key_and_scale() {
     CHECK(t.keyTonic() == 0);   // A minor uses C major's notes
     t.setKey(-1, false);
     CHECK(t.keyTonic() == -1);  // back to automatic (chromatic at ON)
+}
+
+// Out-of-key mode: D#4 (not in E minor) held 10 cents sharp stays D#; strict snaps to E.
+// A quick D -> E glide in the same mode does not stop on D# on the way.
+static void out_of_key_mode_keeps_held_notes() {
+    const double strict = tunedMidi(63.1, 4, true, 0.0f);
+    const double loose = tunedMidi(63.1, 4, true, 0.0f, true);
+    const double looseMax = tunedMidi(63.1, 4, true, 1.0f, true);
+    const double inKey = tunedMidi(64.2, 4, true, 0.0f, true);  // in-key notes still snap
+    std::printf("  out of key: D#+10c in E minor strict -> %.2f, loose -> %.2f (MAX %.2f); E+20c loose -> %.2f\n",
+                strict, loose, looseMax, inKey);
+    CHECK(std::fabs(strict - 64) < 0.1);
+    CHECK(std::fabs(loose - 63) < 0.1);
+    CHECK(std::fabs(looseMax - 63) < 0.1);
+    CHECK(std::fabs(inKey - 64) < 0.1);
+
+    std::vector<float> x;
+    double phase = 0;
+    auto sing = [&](double from, double to, double seconds) {
+        const std::size_t n = static_cast<std::size_t>(seconds * kRate);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double m = from + (to - from) * i / n;
+            double v = 0;
+            for (int k = 1; k <= 8; ++k) v += std::sin(k * phase) / k;
+            x.push_back(static_cast<float>(0.12 * v));
+            phase += 2 * kPi * 440.0 * std::pow(2.0, (m - 69) / 12) / kRate;
+        }
+    };
+    sing(62, 62, 0.4);
+    sing(62, 64, 0.1);  // ~30 ms within 30 cents of D#: too short to count
+    sing(64, 64, 0.4);
+    std::vector<float> y(x.size());
+    ta::HardTune tune(kRate);
+    tune.setKey(4, true);
+    tune.setOutOfKey(true);
+    tune.process(x.data(), y.data(), x.size());
+    ta::Yin yin(1024, 40, 900, 0.1f);
+    bool visitedDSharp = false;
+    for (std::size_t i = tune.latency(); i + yin.span() < y.size(); i += 240) {
+        auto e = yin.estimate(&y[i], 0.9f, 0.0f);
+        if (!e.voiced) continue;
+        const double m = 69 + 12 * std::log2(kRate / e.periodSamples / 440.0);
+        if (std::fabs(m - 63) < 0.12) visitedDSharp = true;
+    }
+    std::printf("  out of key: quick D -> E glide %s on D#\n", visitedDSharp ? "STOPPED" : "did not stop");
+    CHECK(!visitedDSharp);
 }
 
 // Voice-like source: glottal pulses with natural 1.5% cycle-to-cycle jitter and
@@ -363,6 +410,7 @@ int main() {
     live_delay_is_low();
     epoch_alignment_makes_shifted_voice_cleaner();
     manual_key_and_scale();
+    out_of_key_mode_keeps_held_notes();
     max_turns_a_slide_into_steps();
     max_strength_snaps_to_the_detected_key();
     snaps_off_pitch_tones_to_nearest_semitone();

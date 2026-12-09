@@ -659,6 +659,48 @@ static void classic_key_change_moves_smoothly() {
     CHECK(t.keyTonic() == 0);
 }
 
+// Out-of-key mode: D#4 + 10c held in E minor stays D#; strict goes to E. A quick D -> E
+// glide never targets D#.
+static void classic_out_of_key_mode() {
+    const double dSharp = 440.0 * std::pow(2.0, -6.0 / 12), e4 = 440.0 * std::pow(2.0, -5.0 / 12);
+    auto x = tone(semis(dSharp, 10), 1.0);
+    double ends[2];
+    for (int loose = 0; loose < 2; ++loose) {
+        ta::ClassicTune t(kRate);
+        t.setParams(classic(20));
+        t.setKey(4, true);
+        t.setOutOfKey(loose != 0);
+        auto r = runClassic(t, x);
+        ends[loose] = r.target[x.size() - 1];
+    }
+    std::vector<float> g;
+    double phase = 0;
+    auto sing = [&](double from, double to, double seconds) {
+        const std::size_t n = static_cast<std::size_t>(seconds * kRate);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double m = from + (to - from) * i / n;
+            g.push_back(static_cast<float>(0.15 * std::sin(phase)));
+            phase += 2 * kPi * 440.0 * std::pow(2.0, (m - 69) / 12) / kRate;
+        }
+    };
+    sing(62, 62, 0.4);
+    sing(62, 64, 0.1);
+    sing(64, 64, 0.4);
+    ta::ClassicTune t(kRate);
+    t.setParams(classic(20));
+    t.setKey(4, true);
+    t.setOutOfKey(true);
+    auto r = runClassic(t, g);
+    bool targetedDSharp = false;
+    for (double hz : r.target) targetedDSharp |= hz > 0 && std::fabs(cents(hz, dSharp)) < 1.0;
+    std::printf("  out of key: D#+10c in E minor target strict %+.1fc from E, loose %+.1fc from D#; "
+                "quick glide %s D#\n", cents(ends[0], e4), cents(ends[1], dSharp),
+                targetedDSharp ? "TARGETED" : "never targeted");
+    CHECK(std::fabs(cents(ends[0], e4)) < 0.1);
+    CHECK(std::fabs(cents(ends[1], dSharp)) < 0.1);
+    CHECK(!targetedDSharp);
+}
+
 static void classic_out_of_range_is_safe() {
     std::mt19937 rng(5);
     std::normal_distribution<float> g(0.0f, 0.05f);
@@ -1138,7 +1180,7 @@ static std::vector<float> gateSignal() {
     return x;
 }
 
-static void api_version_8() { CHECK(ta_version() == 8); }
+static void api_version_10() { CHECK(ta_version() == 10); }
 
 static void api_gate_off_is_bit_identical() {
     const auto x = apiSignal();
@@ -1220,6 +1262,7 @@ int main() {
     classic_flex_leaves_far_notes();
     classic_humanize_slows_long_notes();
     classic_key_change_moves_smoothly();
+    classic_out_of_key_mode();
     classic_out_of_range_is_safe();
     classic_steady_correction_never_drops();
     api_engine_switch();
@@ -1227,7 +1270,7 @@ int main() {
     engine_switch_crossfades_without_dropout();
     engine_switch_to_and_from_the_chain();
     engine_switch_keeps_the_chain_level();
-    api_version_8();
+    api_version_10();
     api_gate_off_is_bit_identical();
     api_gate_only_render();
     api_reset_clears_gate();

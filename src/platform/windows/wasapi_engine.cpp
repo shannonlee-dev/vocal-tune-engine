@@ -450,7 +450,7 @@ struct Engine::Impl {
     std::unique_ptr<HardTune> tuner;       // engine 0 (VER1)
     std::unique_ptr<ClassicTune> classic;  // engine 1
     std::unique_ptr<VocalChain> chain;     // engine 2 (mode3); level = the tune level
-    std::atomic<int> tuneLevel{0}, tuneTonic{-1}, tuneMinor{0}, tuneKeyOut{-1}, tuneEngine{0};
+    std::atomic<int> tuneLevel{0}, tuneTonic{-1}, tuneMinor{0}, tuneKeyOut{-1}, tuneEngine{0}, tuneLoose{0};
     std::atomic<std::uint32_t> tuneVersion{0};
     std::uint32_t tuneApplied = 0;
     int levelNow = 0;
@@ -470,10 +470,18 @@ struct Engine::Impl {
     std::unique_ptr<fx::NoiseGate> gate;
     std::unique_ptr<fx::SpectralDenoiser> denoiser;
     std::atomic<bool> gateOn{false};
-    // Capture tap for an external recorder.
+    // Capture tap for an external recorder. Its frames follow the device clock: frames the
+    // device lost (a capture discontinuity) come as silence, so a recording keeps time with
+    // the wall clock. tapStart is the QPC time (seconds) of the first tapped frame, as the
+    // device stamped it; 0 until the first packet after the tap is switched on.
     std::unique_ptr<SpscRing> tap;
     std::atomic<bool> tapOn{false};
     std::atomic<std::uint64_t> tapDropped{0};
+    std::atomic<std::uint32_t> tapEpoch{0};
+    std::uint32_t tapEpochSeen = 0;
+    std::atomic<double> tapStart{0.0};
+    std::uint64_t tapNextPos = 0;  // device position expected next (capture thread)
+    std::atomic<std::uint64_t> tapFilled{0};
     std::uint64_t clockFreq = 0;
     bool starvedNow = false;
 
@@ -489,7 +497,8 @@ struct Engine::Impl {
             BYTE* data = nullptr;
             UINT32 frames = 0;
             DWORD flags = 0;
-            if (FAILED(in.capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) return;
+            UINT64 devicePos = 0, stampQpc = 0;
+            if (FAILED(in.capture->GetBuffer(&data, &frames, &flags, &devicePos, &stampQpc))) return;
             const std::int64_t readAt = now();
             if (frames > kMaxFrames) frames = static_cast<UINT32>(kMaxFrames);  // never write past preallocation
             if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) && stats.captureFrames.load(std::memory_order_relaxed) > 0)
@@ -529,11 +538,37 @@ struct Engine::Impl {
                 }
             }
             if (ring->push(monoIn.data(), frames) < frames) stats.fifoOverflow.fetch_add(1, std::memory_order_relaxed);
-            if (tap && tapOn.load(std::memory_order_relaxed) && tap->push(monoIn.data(), frames) < frames)
-                tapDropped.fetch_add(1, std::memory_order_relaxed);
+            if (tap && tapOn.load(std::memory_order_acquire)) feedTap(frames, flags, devicePos, stampQpc, readAt);
             stats.captureFrames.fetch_add(frames, std::memory_order_relaxed);
         }
         stats.fifoLevel.store(static_cast<std::uint32_t>(ring->size()), std::memory_order_relaxed);
+    }
+
+    void feedTap(UINT32 frames, DWORD flags, UINT64 devicePos, UINT64 stampQpc, std::int64_t readAt) {
+        const std::uint32_t epoch = tapEpoch.load(std::memory_order_acquire);
+        const bool positioned = !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR);
+        if (epoch != tapEpochSeen) {  // first packet of a new recording
+            tapEpochSeen = epoch;
+            const double at = static_cast<double>(readAt) / static_cast<double>(freq.QuadPart);
+            // The device's capture time of the packet's first frame (100 ns QPC units);
+            // without a usable one, its arrival time less its length.
+            double stamp = static_cast<double>(stampQpc) * 1e-7;
+            if (!stampQpc || !positioned || stamp > at + 0.05 || stamp < at - 1.0)
+                stamp = at - static_cast<double>(frames) / static_cast<double>(in.info.rate);
+            tapStart.store(stamp, std::memory_order_release);
+        } else if (positioned && devicePos > tapNextPos) {
+            // Frames the device lost: silence in their place, at most a second of it.
+            std::size_t gap = static_cast<std::size_t>(std::min<UINT64>(devicePos - tapNextPos, in.info.rate));
+            tapFilled.fetch_add(gap, std::memory_order_relaxed);
+            static const float zeros[1024] = {};
+            while (gap) {
+                const std::size_t n = std::min<std::size_t>(gap, 1024);
+                if (tap->push(zeros, n) < n) tapDropped.fetch_add(1, std::memory_order_relaxed);
+                gap -= n;
+            }
+        }
+        tapNextPos = (positioned ? devicePos : tapNextPos) + frames;  // unpositioned: assume no gap
+        if (tap->push(monoIn.data(), frames) < frames) tapDropped.fetch_add(1, std::memory_order_relaxed);
     }
 
     void serviceRender() {
@@ -627,6 +662,10 @@ struct Engine::Impl {
         classic->setKey(tonic, minor);
         chain->setLevel(level);  // 0 = off, 1 = ON, 2 = MAX (parameters only)
         chain->setKey(tonic, minor);
+        const bool loose = tuneLoose.load(std::memory_order_relaxed) != 0;
+        tuner->setOutOfKey(loose);
+        classic->setOutOfKey(loose);
+        chain->setOutOfKey(loose);
         engines->select(tuneEngine.load(std::memory_order_relaxed));
     }
 
@@ -753,6 +792,12 @@ void Engine::setTune(int level, int tonic, bool minor) {
     m.tuneVersion.fetch_add(1, std::memory_order_release);
 }
 
+void Engine::setOutOfKey(bool on) {
+    auto& m = *impl_;
+    m.tuneLoose.store(on ? 1 : 0, std::memory_order_relaxed);
+    m.tuneVersion.fetch_add(1, std::memory_order_release);
+}
+
 void Engine::setEngine(int engine) {
     auto& m = *impl_;
     m.tuneEngine.store(engine == 1 || engine == 2 ? engine : 0, std::memory_order_relaxed);
@@ -789,9 +834,16 @@ int Engine::tunerKey() const {
 
 void Engine::setCaptureTap(bool on) {
     auto& m = *impl_;
-    if (on && m.tap) m.tap->discard(m.tap->size());  // consumer side: start fresh
+    if (on && m.tap) {
+        m.tap->discard(m.tap->size());  // consumer side: start fresh
+        m.tapStart.store(0.0, std::memory_order_release);
+        m.tapEpoch.fetch_add(1, std::memory_order_release);
+    }
     m.tapOn.store(on, std::memory_order_release);
 }
+
+double Engine::tapStartTime() const { return impl_->tapStart.load(std::memory_order_acquire); }
+std::uint64_t Engine::tapFilledFrames() const { return impl_->tapFilled.load(std::memory_order_relaxed); }
 
 std::size_t Engine::readCapture(float* out, std::size_t maxFrames) {
     return impl_->tap ? impl_->tap->pop(out, maxFrames) : 0;

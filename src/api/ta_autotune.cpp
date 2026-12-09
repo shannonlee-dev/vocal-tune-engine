@@ -64,7 +64,7 @@ ta::ClassicParams toClassic(const ta_classic_params& p) {
 
 extern "C" {
 
-int ta_version(void) { return 9; }
+int ta_version(void) { return 10; }
 
 ta_tuner* ta_create(double sample_rate) {
     if (!(sample_rate >= 8000 && sample_rate <= 192000)) return nullptr;
@@ -86,6 +86,13 @@ void ta_reset(ta_tuner* t) {
 }
 int64_t ta_latency(const ta_tuner* t) { return t ? t->latency() : 0; }
 void ta_set_strength(ta_tuner* t, float strength) { if (t) t->tune.setStrength(strength); }
+void ta_set_out_of_key(ta_tuner* t, int32_t on) {
+    if (!t) return;
+    t->tune.setOutOfKey(on != 0);
+    t->classic.setOutOfKey(on != 0);
+    t->chain.setOutOfKey(on != 0);
+}
+
 void ta_set_key(ta_tuner* t, int32_t tonic, int32_t minor) {
     if (!t) return;
     t->tune.setKey(tonic, minor != 0);
@@ -237,6 +244,11 @@ void ta_monitor_set_tune(int32_t level, int32_t tonic, int32_t minor) {
     if (g_engine) g_engine->setTune(level, tonic, minor != 0);
 }
 
+void ta_monitor_set_out_of_key(int32_t on) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (g_engine) g_engine->setOutOfKey(on != 0);
+}
+
 void ta_monitor_set_engine(int32_t engine) {
     std::lock_guard<std::mutex> lock(g_lock);
     if (g_engine && engine >= 0 && engine <= 2) g_engine->setEngine(engine);
@@ -299,6 +311,16 @@ void ta_monitor_get_info(ta_monitor_info* info) {
 void ta_monitor_tap(int32_t on) {
     std::lock_guard<std::mutex> lock(g_lock);
     if (g_engine) g_engine->setCaptureTap(on != 0);
+}
+
+double ta_monitor_tap_start_time(void) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    return g_engine ? g_engine->tapStartTime() : 0.0;
+}
+
+uint64_t ta_monitor_tap_filled(void) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    return g_engine ? g_engine->tapFilledFrames() : 0;
 }
 
 int32_t ta_monitor_read(int16_t* out, int32_t max_frames) {

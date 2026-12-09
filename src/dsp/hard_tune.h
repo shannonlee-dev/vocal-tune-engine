@@ -89,6 +89,17 @@ public:
         note_ = -1000;  // re-snap immediately in the new key
     }
 
+    // Out-of-key notes (C API v10): with a key in use, a semitone outside it that is sung
+    // within kLooseSemis of its centre for kLooseRuns analyses (~60 ms) is taken as meant
+    // and becomes the target, held while the voice stays on it. Glides passing through
+    // are too short to count. Off by default (strict key).
+    void setOutOfKey(bool on) {
+        if (on == loose_) return;
+        loose_ = on;
+        looseNote_ = -1000;
+        looseRun_ = 0;
+    }
+
     // Epoch alignment (default on): analysis marks snap to the glottal pulse (local
     // peak of a low-passed copy) instead of stepping by a fixed period. Keeps every
     // grain's pulse in the same place, so shifted voice stays clean instead of rough.
@@ -276,9 +287,21 @@ private:
         if (activeKey() >= 0) {
             const int candidate = nearestInKey(midi);
             const double margin = scaleSnap_ ? 0.05 : 0.15;
-            if (note_ < -100 || !inKey(note_) ||
-                std::fabs(midi - candidate) + margin < std::fabs(midi - note_))
+            const int chromatic = static_cast<int>(std::lround(midi));
+            if (loose_ && !inKey(chromatic) && std::fabs(midi - chromatic) <= kLooseSemis) {
+                looseRun_ = chromatic == looseNote_ ? looseRun_ + 1 : 1;
+                looseNote_ = chromatic;
+            } else {
+                looseRun_ = 0;
+                looseNote_ = -1000;
+            }
+            const bool holdingOut = loose_ && note_ > -100 && !inKey(note_) && std::fabs(midi - note_) < 0.5;
+            if (loose_ && looseRun_ >= kLooseRuns) {
+                note_ = looseNote_;
+            } else if (!holdingOut && (note_ < -100 || !inKey(note_) ||
+                                       std::fabs(midi - candidate) + margin < std::fabs(midi - note_))) {
                 note_ = candidate;
+            }
         } else if (std::fabs(midi - note_) > (scaleSnap_ ? 0.52 : 0.65)) {
             note_ = static_cast<int>(std::lround(midi));
         }
@@ -614,6 +637,10 @@ private:
     Grain grains_[kMaxGrains] = {};
     int grainCount_ = 0;
     bool scaleSnap_ = false;
+    static constexpr double kLooseSemis = 0.30;
+    static constexpr int kLooseRuns = 12;  // analyses, ~5.3 ms apart
+    bool loose_ = false;
+    int looseNote_ = -1000, looseRun_ = 0;
     int key_ = -1, sinceKey_ = 0, manualKey_ = -1;
     float hist_[12] = {};
     int note_ = -1000;
