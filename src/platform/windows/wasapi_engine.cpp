@@ -22,6 +22,7 @@
 #include "diagnostics/loopback_probe.h"
 #include "diagnostics/timing_stats.h"
 #include "dsp/classic_tune.h"
+#include "dsp/denoiser.h"
 #include "dsp/drift_compensator.h"
 #include "dsp/engine_switch.h"
 #include "dsp/hard_tune.h"
@@ -463,7 +464,11 @@ struct Engine::Impl {
     // latency, then crossfades 5 ms (see dsp/engine_switch.h).
     std::unique_ptr<EngineSwitch> engines;
     // Noise gate on the mic before the engine (C API v8); runs always, switched by setEnabled.
+    // The denoiser learns the noise while the gate is closed and takes it out while it is
+    // open (same switch); the gate's gain is applied to its delayed output, so the gate
+    // opens latency() frames ahead of the voice it lets through.
     std::unique_ptr<fx::NoiseGate> gate;
+    std::unique_ptr<fx::SpectralDenoiser> denoiser;
     std::atomic<bool> gateOn{false};
     // Capture tap for an external recorder.
     std::unique_ptr<SpscRing> tap;
@@ -567,8 +572,15 @@ struct Engine::Impl {
         } else {
             drift->render(*ring, monoOut.data(), frames);
             if (gate) {
-                gate->setEnabled(gateOn.load(std::memory_order_relaxed));
-                for (UINT32 i = 0; i < frames; ++i) monoOut[i] = gate->tick(monoOut[i]);
+                const bool on = gateOn.load(std::memory_order_relaxed);
+                gate->setEnabled(on);
+                denoiser->setEnabled(on);
+                for (UINT32 i = 0; i < frames; ++i) {
+                    const float x = monoOut[i];
+                    gate->tick(x);
+                    const float clean = denoiser->tick(x, !gate->open());
+                    monoOut[i] = static_cast<float>(clean * fx::dbToGain(gate->gainDb()));
+                }
             }
             if (tuner) {
                 const std::uint32_t version = tuneVersion.load(std::memory_order_acquire);
@@ -683,6 +695,9 @@ bool Engine::start(const EngineConfig& cfg, std::string& error) {
     m.measure = cfg.measure;
     m.gate = std::make_unique<fx::NoiseGate>(static_cast<double>(m.in.info.rate));
     m.gate->setEnabled(false);
+    m.denoiser = std::make_unique<fx::SpectralDenoiser>(static_cast<double>(m.in.info.rate));
+    m.denoiser->setEnabled(false);
+    m.denoiser->reset();  // start at the plain delayed input
     m.tuner = cfg.tuner ? std::make_unique<HardTune>(static_cast<double>(m.in.info.rate), true) : nullptr;
     m.classic = cfg.tuner ? std::make_unique<ClassicTune>(static_cast<double>(m.in.info.rate)) : nullptr;
     m.chain = cfg.tuner ? std::make_unique<VocalChain>(static_cast<double>(m.in.info.rate)) : nullptr;
@@ -750,6 +765,10 @@ void Engine::setClassic(const ClassicParams& params) {
     m.classicBuf[(seq + 1) & 1] = params;
     m.classicSeq.store(seq + 1, std::memory_order_release);
     m.tuneVersion.fetch_add(1, std::memory_order_release);
+}
+
+std::int64_t Engine::denoiserLatencyFrames() const {
+    return impl_->denoiser ? static_cast<std::int64_t>(impl_->denoiser->latency()) : 0;
 }
 
 std::int64_t Engine::tunerLatencyFrames() const {

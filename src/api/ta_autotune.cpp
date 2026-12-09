@@ -284,7 +284,8 @@ void ta_monitor_get_info(ta_monitor_info* info) {
     info->tuner_latency_frames = static_cast<int32_t>(g_engine->tunerLatencyFrames());
     info->sample_rate = static_cast<int32_t>(in.rate);
     const double rate = in.rate ? in.rate : 48000.0;
-    info->estimate_ms = 1000.0 * (in.periodFrames + g_engine->fifoTarget() + out.periodFrames) / rate;
+    info->estimate_ms =
+        1000.0 * (in.periodFrames + g_engine->fifoTarget() + out.periodFrames + g_engine->denoiserLatencyFrames()) / rate;
     info->underruns = st.renderUnderruns.load();
     info->input_glitches = st.captureGlitches.load();
     info->fifo_starved = st.fifoStarved.load();

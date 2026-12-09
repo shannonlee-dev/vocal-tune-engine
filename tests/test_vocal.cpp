@@ -8,6 +8,7 @@
 #include <random>
 #include <vector>
 
+#include "dsp/denoiser.h"
 #include "dsp/vocal_chain.h"
 #include "dsp/vocal_fx.h"
 #include "pitch/yin.h"
@@ -835,6 +836,112 @@ static void gate_recovers_after_input_dip() {
     }
 }
 
+// ---- SpectralDenoiser (live monitor: takes the noise out while the gate is open) -------
+
+static std::vector<float> runDenoiser(ta::fx::SpectralDenoiser& d, const std::vector<float>& x, bool learn) {
+    std::vector<float> y(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) y[i] = d.tick(x[i], learn);
+    return y;
+}
+
+// Worst |y[i] - x[i - latency]| from `from` on.
+static double delayedError(const std::vector<float>& x, const std::vector<float>& y, std::size_t latency,
+                           std::size_t from) {
+    double worst = 0;
+    for (std::size_t i = std::max(from, latency); i < y.size(); ++i)
+        worst = std::max(worst, std::fabs(static_cast<double>(y[i]) - x[i - latency]));
+    return worst;
+}
+
+static void denoiser_is_transparent_before_learning() {
+    ta::fx::SpectralDenoiser d(kRate);
+    auto x = voice(220.0, 0.5, -20.0);
+    const auto n = noise(0.5, -60.0, 51);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] += n[i];
+    const auto y = runDenoiser(d, x, false);
+    const double err = delayedError(x, y, d.latency(), 0);
+    std::printf("  latency %zu frames (%.2f ms), worst error %.2e\n", d.latency(), 1000.0 * d.latency() / kRate, err);
+    CHECK(d.latency() <= at(0.006));
+    CHECK(err <= 1e-5);
+}
+
+static void denoiser_cuts_learned_noise() {
+    ta::fx::SpectralDenoiser d(kRate);
+    const auto x = noise(3.0, -59.0, 52);
+    const auto y = runDenoiser(d, x, true);
+    const double out = rmsDb(y, at(2.0), at(3.0));
+    std::printf("  -59 dBFS noise -> last second %.1f dBFS\n", out);
+    CHECK(out <= -59.0 - 15.0);
+}
+
+static void denoiser_cleans_noise_under_voice() {
+    ta::fx::SpectralDenoiser d(kRate);
+    runDenoiser(d, noise(1.0, -59.0, 53), true);  // learned while the gate was closed
+    const auto v = voice(220.0, 2.0, -22.0);
+    const auto n = noise(2.0, -59.0, 54);
+    std::vector<float> x(v.size());
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] = v[i] + n[i];
+    const auto y = runDenoiser(d, x, false);  // gate open: no learning
+    const std::size_t lat = d.latency(), from = at(0.5);
+    std::vector<float> residual(y.size() - from);
+    for (std::size_t i = from; i < y.size(); ++i) residual[i - from] = y[i] - v[i - lat];
+    // Above 3 kHz the voice (8 harmonics of 220 Hz) has no energy: the noise there must go.
+    // Below, the bins under the harmonics keep theirs (masked by the voice).
+    std::vector<float> noiseHf(n.begin() + from - lat, n.end() - lat);
+    for (auto* s : {&residual, &noiseHf}) {
+        auto a = ta::fx::Biquad::highpass(kRate, 3000.0, 0.707), b = a;
+        for (auto& e : *s) e = b.tick(a.tick(e));
+    }
+    const std::size_t settle = at(0.05);
+    const double res = rmsDb(residual, settle, residual.size()), was = rmsDb(noiseHf, settle, noiseHf.size());
+    std::vector<float> vy(y.begin() + from, y.end()), vv(v.begin() + from - lat, v.end() - lat);
+    const double change = rmsDb(vy, 0, vy.size()) - rmsDb(vv, 0, vv.size());
+    std::printf("  noise above 3 kHz under voice %.1f -> %.1f dBFS, voice level change %+.2f dB\n", was, res, change);
+    CHECK(res <= was - 15.0);
+    CHECK(std::fabs(change) <= 0.5);
+}
+
+static void denoiser_disable_returns_to_transparent() {
+    ta::fx::SpectralDenoiser d(kRate);
+    runDenoiser(d, noise(1.0, -59.0, 55), true);
+    d.setEnabled(false);
+    const auto x = noise(0.5, -59.0, 56);
+    const auto y = runDenoiser(d, x, false);
+    const double err = delayedError(x, y, d.latency(), at(0.1));
+    std::printf("  disabled: worst error after 100 ms %.2e\n", err);
+    CHECK(err <= 1e-5);
+    d.setEnabled(true);
+    const auto y2 = runDenoiser(d, noise(1.0, -59.0, 57), false);  // keeps what it learned
+    const double out = rmsDb(y2, at(0.5), at(1.0));
+    std::printf("  re-enabled: %.1f dBFS\n", out);
+    CHECK(out <= -59.0 - 15.0);
+}
+
+static void denoiser_learns_only_when_told() {
+    ta::fx::SpectralDenoiser d(kRate);
+    runDenoiser(d, noise(1.0, -59.0, 58), true);
+    runDenoiser(d, voice(220.0, 3.0, -15.0), false);  // a long phrase must not become "noise"
+    const auto v = voice(220.0, 1.0, -22.0);
+    const auto y = runDenoiser(d, v, false);
+    const std::size_t lat = d.latency();
+    std::vector<float> vy(y.begin() + at(0.3), y.end()), vv(v.begin() + at(0.3) - lat, v.end() - lat);
+    const double change = rmsDb(vy, 0, vy.size()) - rmsDb(vv, 0, vv.size());
+    std::printf("  voice after a long phrase: change %+.2f dB\n", change);
+    CHECK(std::fabs(change) <= 0.5);
+}
+
+static void denoiser_silence_and_reset() {
+    ta::fx::SpectralDenoiser d(kRate);
+    const std::vector<float> z(at(1.0), 0.0f);
+    const auto y = runDenoiser(d, z, true);
+    CHECK(allFinite(y));
+    CHECK(peakAbs(y) == 0.0);
+    runDenoiser(d, noise(1.0, -59.0, 59), true);
+    d.reset();
+    const auto x = noise(0.3, -59.0, 60);
+    CHECK(delayedError(x, runDenoiser(d, x, false), d.latency(), 0) <= 1e-5);
+}
+
 int main() {
     std::printf("expander_reduces_noise_without_pumping\n");
     expander_reduces_noise_without_pumping();
@@ -888,6 +995,18 @@ int main() {
     gate_hint_starts_closed();
     std::printf("gate_recovers_after_input_dip\n");
     gate_recovers_after_input_dip();
+    std::printf("denoiser_is_transparent_before_learning\n");
+    denoiser_is_transparent_before_learning();
+    std::printf("denoiser_cuts_learned_noise\n");
+    denoiser_cuts_learned_noise();
+    std::printf("denoiser_cleans_noise_under_voice\n");
+    denoiser_cleans_noise_under_voice();
+    std::printf("denoiser_disable_returns_to_transparent\n");
+    denoiser_disable_returns_to_transparent();
+    std::printf("denoiser_learns_only_when_told\n");
+    denoiser_learns_only_when_told();
+    std::printf("denoiser_silence_and_reset\n");
+    denoiser_silence_and_reset();
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
     std::printf("all vocal tests passed\n");
     return 0;

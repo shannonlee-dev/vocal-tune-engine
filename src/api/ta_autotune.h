@@ -89,7 +89,7 @@ typedef struct ta_monitor_info {
     int32_t input_exclusive, output_exclusive;
     int32_t input_period_frames, output_period_frames, fifo_frames, tuner_latency_frames;
     int32_t sample_rate;
-    double estimate_ms;  /* software buffering + tuner; excludes USB/ADC/DAC hardware */
+    double estimate_ms;  /* software buffering + denoiser; excludes the tuner and USB/ADC/DAC hardware */
     uint64_t underruns, input_glitches, fifo_starved, wait_timeouts, tap_dropped;
 } ta_monitor_info;
 
@@ -120,7 +120,10 @@ TA_API void ta_monitor_get_info(ta_monitor_info* info);
 /* Version >= 8: the noise gate of the running monitor, applied to the mic right after the
  * clock-drift FIFO and before the engine - so it also gates level 0 (dry listening). Off
  * when a monitor starts; switching ramps the gain (no click). The capture tap
- * (ta_monitor_read) always carries the ungated input. */
+ * (ta_monitor_read) always carries the ungated input.
+ * The same switch runs a spectral noise reducer: it learns the mic's noise while the gate
+ * is closed and takes it out while the voice holds the gate open. It delays the monitor
+ * by a fixed 256 frames (5.3 ms at 48 kHz) whether on or off; estimate_ms includes it. */
 TA_API void ta_monitor_set_gate(int32_t on);
 TA_API void ta_monitor_tap(int32_t on);
 TA_API int32_t ta_monitor_read(int16_t* out, int32_t max_frames);  /* mono 48 kHz */

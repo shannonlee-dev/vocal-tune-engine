@@ -89,6 +89,7 @@ public:
     void setEngine(int engine);
     void setClassic(const ClassicParams& params);  // one caller thread at a time
     std::int64_t tunerLatencyFrames() const;       // of the selected engine
+    std::int64_t denoiserLatencyFrames() const;    // fixed, in front of the engine (gate on or off)
     int tunerKey() const;                     // notes in use (major tonic), -1 = chromatic
     // Latest pitch analysis of the live voice (0 Hz = unvoiced), even with tuning off.
     void pitch(float& detectedHz, float& targetHz, float& confidence) const;
