@@ -6,6 +6,7 @@
 //   trap_passthrough run [--in N] [--out N] [--mode exclusive|shared-ll|shared]
 //                        [--period FRAMES] [--safety FRAMES] [--seconds S]
 //                        [--monitor] [--gain G] [--measure] [--json FILE]
+//                        [--engine 0|1|2 --level 0|1|2 [--mix 0|1|2]]  (run a live tuner)
 #define NOMINMAX
 #include <windows.h>
 #include <objbase.h>
@@ -61,6 +62,7 @@ int usage() {
         "                       [--out-mode exclusive|shared-ll|shared] (default: same as --mode)\n"
         "                       [--period FRAMES] [--safety FRAMES] [--seconds S]\n"
         "                       [--monitor] [--gain G] [--measure] [--json FILE]\n"
+        "                       [--engine 0|1|2 --level 0|1|2 [--mix 0|1|2]]\n"
         "Output is silent unless --monitor is given (feedback protection).\n"
         "--measure plays clicks: hold a headphone cup against the mic, volume low.\n");
     return 2;
@@ -127,11 +129,21 @@ int main(int argc, char** argv) {
     const float gain = arg(argc, argv, "--gain") ? static_cast<float>(std::atof(arg(argc, argv, "--gain"))) : 1.0f;
     cfg.gain = (monitor || cfg.measure) ? gain : 0.0f;
 
+    const char* engineArg = arg(argc, argv, "--engine");
+    cfg.tuner = engineArg != nullptr;
     Engine engine;
     std::string error;
     if (!engine.start(cfg, error)) {
         std::printf("start failed: %s\n", error.c_str());
         return 1;
+    }
+    if (engineArg) {
+        const int level = arg(argc, argv, "--level") ? std::atoi(arg(argc, argv, "--level")) : 1;
+        const int mix = arg(argc, argv, "--mix") ? std::atoi(arg(argc, argv, "--mix")) : 0;
+        engine.setEngine(std::atoi(engineArg));
+        engine.setTune(level, -1, false);
+        engine.setMix(mix);
+        std::printf("tuner: engine %d level %d mix %d\n", std::atoi(engineArg), level, mix);
     }
     const auto& in = engine.input();
     const auto& out = engine.output();

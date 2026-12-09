@@ -37,6 +37,7 @@ namespace {
 
 constexpr std::uint32_t kRate = 48000;
 constexpr std::size_t kMaxFrames = 16384;   // largest packet/period we ever handle
+constexpr UINT32 kSliceFrames = 64;          // render DSP slice (1.3 ms at 48 kHz) between mic drains
 constexpr std::size_t kMaxProbes = 4096;
 
 std::string utf8(const wchar_t* w) {
@@ -608,24 +609,39 @@ struct Engine::Impl {
             }
         } else {
             drift->render(*ring, monoOut.data(), frames);
-            if (gate) {
-                const bool on = gateOn.load(std::memory_order_relaxed);
-                gate->setEnabled(on);
-                denoiser->setEnabled(on);
-                for (UINT32 i = 0; i < frames; ++i) {
-                    const float x = monoOut[i];
-                    gate->tick(x);
-                    const float clean = denoiser->tick(x, !gate->open());
-                    monoOut[i] = static_cast<float>(clean * fx::dbToGain(gate->gainDb()));
-                }
-            }
             if (tuner) {
                 const std::uint32_t version = tuneVersion.load(std::memory_order_acquire);
                 if (version != tuneApplied) applyTune(version);
-                // The selected tuner always runs so the pitch display works with tuning
-                // off; its output only replaces the voice when a level is on.
-                engines->process(monoOut.data(), levelNow != 0 ? monoOut.data() : monoScratch.data(), frames, levelNow != 0);
-                if (mixNow.load(std::memory_order_relaxed)) mixChain->process(monoOut.data(), monoOut.data(), frames);
+            }
+            const bool on = gateOn.load(std::memory_order_relaxed);
+            if (gate) {
+                gate->setEnabled(on);
+                denoiser->setEnabled(on);
+            }
+            // The DSP runs in slices with the mic drained in between: the exclusive capture
+            // buffer holds a single 3 ms period, and one 10 ms render period of a Classic
+            // engine can take longer than that, which lost input (crackles, and recordings
+            // falling out of time with the MR).
+            for (UINT32 off = 0; off < frames; off += kSliceFrames) {
+                const UINT32 n = std::min<UINT32>(kSliceFrames, frames - off);
+                if (off) drainCapture();
+                float* v = monoOut.data() + off;
+                if (gate) {
+                    for (UINT32 i = 0; i < n; ++i) {
+                        const float x = v[i];
+                        gate->tick(x);
+                        const float clean = denoiser->tick(x, !gate->open());
+                        v[i] = static_cast<float>(clean * fx::dbToGain(gate->gainDb()));
+                    }
+                }
+                if (tuner) {
+                    // The selected tuner always runs so the pitch display works with tuning
+                    // off; its output only replaces the voice when a level is on.
+                    engines->process(v, levelNow != 0 ? v : monoScratch.data(), n, levelNow != 0);
+                    if (mixNow.load(std::memory_order_relaxed)) mixChain->process(v, v, n);
+                }
+            }
+            if (tuner) {
                 tuneKeyOut.store(engines->keyTonic(), std::memory_order_relaxed);
                 const auto& ts = engines->state();
                 pitchDetected.store(ts.detectedHz, std::memory_order_relaxed);
