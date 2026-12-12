@@ -1,4 +1,4 @@
-// C ABI for embedding the tune DSP (e.g. Python ctypes in Speaking Recorder).
+// C ABI for embedding the tune DSP (e.g. Python ctypes in Audio Tower).
 #pragma once
 #include <stdint.h>
 

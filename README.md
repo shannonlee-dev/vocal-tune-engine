@@ -3,13 +3,17 @@
 일반 USB 마이크와 유선 헤드폰으로 쓰는 실시간 보컬 튠 엔진이다.
 WSL2에서 개발하고, **네이티브 Windows x64 실행 파일**로 빌드해 실행한다(MSVC, 네이티브 WASAPI).
 
+## Audio Tower 연동
+
+Audio Tower는 `src/api/ta_tune.h`에 정의된 C API v13을 사용한다. 녹음실에서 음정 보정과 반주 녹음을 처리하고, 소리 지도에서 Chrome 소리 캡처와 이중 출력을 제어한다.
+
+Windows 빌드 결과물 `dist/ta_tune.dll`을 Audio Tower의 `speaking_recorder/tune/ta_tune.dll`에 반영한다. API 버전을 변경할 때는 Audio Tower의 `speaking_recorder/tune/native.py`에 있는 `DLL_VERSION`과 함수 선언도 함께 확인한다.
+
 ## 기능
 
 - **C API v13:** `ta_monitor_start_dual`은 보정과 음량 적용 뒤의 음성을 두 공유 출력에 보낸다. 두 번째 출력의 독립적인 클록은 별도 FIFO로 보정한다.
 
 - **C API v12:** 특정 앱의 소리만 받을 때는 `ta_loopback_start_process`에 대상 PID를 넘긴다. 해당 프로세스와 자식만 포함하고 0은 거부한다. 기존 반주 녹음과 같은 캡처를 사용한다.
-
-Speaking Recorder의 노래 모드가 이 엔진의 튠 DSP와 네이티브 모니터 C API(`src/api/ta_tune.h`)를 쓴다.
 
 - **튠 DSP:** YIN 음정 검출, 반음 단위·자동 키·수동 키 스냅, 성문 펄스에 맞춘 인과적 TD-PSOLA, 11.3 ms 선행 분석.
 - **C API v8, 노이즈 게이트:** 모든 엔진 앞에 바닥 소음을 자동으로 따라가는 노이즈 게이트가 붙는다(`ta_set_gate`, `ta_monitor_set_gate`). 라이브 모니터에서는 같은 스위치로 스펙트럼 노이즈 제거(`src/dsp/denoiser.h`, 지연 +256 프레임)도 돈다. 게이트가 닫혀 있는 동안 마이크 잡음을 배우고, 목소리가 게이트를 열고 있는 동안 그 잡음을 뺀다.
