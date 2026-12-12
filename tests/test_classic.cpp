@@ -1180,7 +1180,7 @@ static std::vector<float> gateSignal() {
     return x;
 }
 
-static void api_version_11() { CHECK(ta_version() == 11); }
+static void api_version_13() { CHECK(ta_version() == 13); }
 
 // C API v11: the mix is mode3's chain without its tuner after engines 0/1 or after mode3
 // at level 0; nothing is added while mode3 tunes; level 0 leaves the output untouched.
@@ -1344,7 +1344,7 @@ int main() {
     engine_switch_crossfades_without_dropout();
     engine_switch_to_and_from_the_chain();
     engine_switch_keeps_the_chain_level();
-    api_version_11();
+    api_version_13();
     api_mix();
     api_gate_off_is_bit_identical();
     api_gate_only_render();

@@ -95,6 +95,10 @@ typedef struct ta_monitor_info {
 
 TA_API int32_t ta_monitor_start(const char* input_name, const char* output_name, int32_t exclusive_input,
                                 char* error, int32_t error_size);
+/* v13: send the same processed mono signal to two distinct shared endpoints.
+ * Dual output starts muted until ta_monitor_set_gain is called. */
+TA_API int32_t ta_monitor_start_dual(const char* input_name, const char* output_name, const char* mirror_name,
+                                     int32_t exclusive_input, char* error, int32_t error_size);
 TA_API void ta_monitor_stop(void);
 TA_API int32_t ta_monitor_running(void);
 TA_API void ta_monitor_set_gain(float gain);
@@ -115,6 +119,8 @@ TA_API int32_t ta_monitor_key(void);
  * 0 when unvoiced (target 0 also when Classic's Flex leaves the note alone); analysed
  * even when the tune level is 0. */
 TA_API void ta_monitor_pitch(float* detected_hz, float* target_hz, float* confidence);
+TA_API float ta_monitor_input_rms(void);  /* v13: last 3 s before processing */
+TA_API float ta_monitor_output_rms(void);  /* v13: last 3 s after voice processing and gain */
 TA_API float ta_monitor_peak(void);  /* input peak since the last call, 0..1 */
 TA_API void ta_monitor_get_info(ta_monitor_info* info);
 /* Version >= 8: the noise gate of the running monitor, applied to the mic right after the
@@ -138,6 +144,9 @@ TA_API int32_t ta_monitor_read(int16_t* out, int32_t max_frames);  /* mono 48 kH
  * One capture at a time, independent of the monitor. After ta_loopback_stop the frames
  * captured before it can still be read, until the next ta_loopback_start. */
 TA_API int32_t ta_loopback_start(char* error, int32_t error_size);
+/* v12: include only the specified process and descendants. PID zero is invalid.
+ * Shares the single loopback capture with ta_loopback_start. */
+TA_API int32_t ta_loopback_start_process(uint32_t pid, char* error, int32_t error_size);
 TA_API void ta_loopback_stop(void);
 TA_API int32_t ta_loopback_running(void);
 TA_API double ta_loopback_start_time(void);

@@ -28,6 +28,7 @@
 #include "dsp/hard_tune.h"
 #include "dsp/vocal_chain.h"
 #include "dsp/spsc_ring.h"
+#include "dsp/output_rms.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -422,7 +423,12 @@ std::string probeDevice(const DeviceInfo& device) {
 }
 
 struct Engine::Impl {
-    Stream in, out;
+    Stream in, out, mirror;
+    OutputRms inputRms{3 * kRate};
+    OutputRms outputRms{3 * kRate};
+    std::unique_ptr<SpscRing> mirrorRing;
+    std::unique_ptr<DriftCompensator> mirrorDrift;
+    std::vector<float> mirrorSamples;
     std::unique_ptr<SpscRing> ring;
     std::unique_ptr<DriftCompensator> drift;
     std::unique_ptr<TimingStats> timing;
@@ -516,7 +522,11 @@ struct Engine::Impl {
                 scopeCount.store(sc + n, std::memory_order_release);
             }
             float peak = 0;
-            for (UINT32 i = 0; i < frames; ++i) peak = std::max(peak, std::fabs(monoIn[i]));
+            for (UINT32 i = 0; i < frames; ++i) {
+                peak = std::max(peak, std::fabs(monoIn[i]));
+                inputRms.push(monoIn[i]);
+            }
+            stats.inputRms.store(inputRms.rms(), std::memory_order_relaxed);
             if (peak > stats.inputPeak.load(std::memory_order_relaxed)) stats.inputPeak.store(peak, std::memory_order_relaxed);
             if (measure) {
                 const long onset = onsets.feed(monoIn.data(), frames);
@@ -654,7 +664,12 @@ struct Engine::Impl {
             stats.driftRepeated.store(d.repeated, std::memory_order_relaxed);
         }
         const float g = gain.load(std::memory_order_relaxed);
-        for (UINT32 i = 0; i < frames; ++i) monoOut[i] *= g;
+        for (UINT32 i = 0; i < frames; ++i) {
+            monoOut[i] *= g;
+            outputRms.push(monoOut[i]);
+        }
+        stats.outputRms.store(outputRms.rms(), std::memory_order_relaxed);
+        if (mirrorRing) mirrorRing->push(monoOut.data(), frames);
         fromMono(monoOut.data(), frames, out.format, data);
         out.render->ReleaseBuffer(frames, 0);
         written += frames;
@@ -694,6 +709,19 @@ struct Engine::Impl {
         mixNow.store(mixing, std::memory_order_relaxed);
     }
 
+    bool serviceMirror() {
+        UINT32 padding = 0;
+        if (FAILED(mirror.client->GetCurrentPadding(&padding))) return false;
+        const UINT32 target = std::min(mirror.info.periodFrames, mirror.info.bufferFrames);
+        if (padding >= target) return true;
+        const UINT32 frames = target - padding;
+        BYTE* data = nullptr;
+        if (FAILED(mirror.render->GetBuffer(frames, &data))) return false;
+        mirrorDrift->render(*mirrorRing, mirrorSamples.data(), frames);
+        fromMono(mirrorSamples.data(), frames, mirror.format, data);
+        return SUCCEEDED(mirror.render->ReleaseBuffer(frames, 0));
+    }
+
     void run() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         DWORD task = 0;
@@ -710,19 +738,24 @@ struct Engine::Impl {
         startQpc = static_cast<std::uint64_t>(now());
         in.client->Start();
         out.client->Start();
-        HANDLE events[3] = {stopEvent, in.event, out.event};
+        HANDLE events[] = {stopEvent, in.event, out.event, mirror.event};
         for (;;) {
-            const DWORD w = WaitForMultipleObjects(3, events, FALSE, 500);
+            const DWORD w = WaitForMultipleObjects(mirrorRing ? 4 : 3, events, FALSE, 500);
             if (w == WAIT_OBJECT_0) break;
             if (w == WAIT_TIMEOUT) { stats.waitTimeouts.fetch_add(1, std::memory_order_relaxed); continue; }
             const std::int64_t t0 = now();
             drainCapture();                 // always take fresh input first
             if (w == WAIT_OBJECT_0 + 2 || out.info.mode != Mode::Exclusive) serviceRender();
+            if (mirrorRing && !serviceMirror()) {
+                stats.waitTimeouts.fetch_add(1, std::memory_order_relaxed);
+                break;
+            }
             const std::int64_t t1 = now();
             timing->record(1e6 * static_cast<double>(t1 - t0) / static_cast<double>(freq.QuadPart));
         }
         in.client->Stop();
         out.client->Stop();
+        if (mirrorRing) mirror.client->Stop();
         if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
         CoUninitialize();
     }
@@ -743,6 +776,20 @@ bool Engine::start(const EngineConfig& cfg, std::string& error) {
     if (m.in.info.rate != m.out.info.rate) {
         error = "input and output run at different rates; set both devices to 48 kHz";
         return false;
+    }
+    if (!cfg.mirrorId.empty()) {
+        if (!openStream(cfg.mirrorId, false, Mode::Shared, cfg.periodFrames, m.mirror, error)) return false;
+        if (m.mirror.info.rate != m.out.info.rate || m.mirror.info.periodFrames > kMaxFrames) {
+            error = "unsupported second output format";
+            return false;
+        }
+        m.mirrorRing = std::make_unique<SpscRing>(kMaxFrames * 4);
+        m.mirrorDrift = std::make_unique<DriftCompensator>(m.out.info.periodFrames, m.out.info.periodFrames / 2);
+        m.mirrorSamples.resize(kMaxFrames);
+        if (!m.serviceMirror() || FAILED(m.mirror.client->Start())) {
+            error = "second output failed to start";
+            return false;
+        }
     }
     // Cushion = one capture period (packets arrive in whole periods) + optional safety.
     m.fifoTarget = m.in.info.periodFrames + cfg.safetyFrames;

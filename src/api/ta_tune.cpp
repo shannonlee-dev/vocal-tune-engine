@@ -70,7 +70,7 @@ ta::ClassicParams toClassic(const ta_classic_params& p) {
 
 extern "C" {
 
-int ta_version(void) { return 11; }
+int ta_version(void) { return 13; }
 
 ta_tuner* ta_create(double sample_rate) {
     if (!(sample_rate >= 8000 && sample_rate <= 192000)) return nullptr;
@@ -214,6 +214,11 @@ extern "C" {
 
 int32_t ta_monitor_start(const char* input_name, const char* output_name, int32_t exclusive_input, char* error,
                          int32_t error_size) {
+    return ta_monitor_start_dual(input_name, output_name, nullptr, exclusive_input, error, error_size);
+}
+
+int32_t ta_monitor_start_dual(const char* input_name, const char* output_name, const char* mirror_name,
+                              int32_t exclusive_input, char* error, int32_t error_size) {
     std::lock_guard<std::mutex> lock(g_lock);
     if (g_engine) g_engine.reset();
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -224,10 +229,17 @@ int32_t ta_monitor_start(const char* input_name, const char* output_name, int32_
         copyError(cfg.inputId == L"?" ? "input device not found by name" : "output device not found by name", error, error_size);
         return 0;
     }
+    if (mirror_name) {
+        cfg.mirrorId = findDevice(mirror_name, false);
+        if (cfg.mirrorId.empty() || cfg.mirrorId == L"?" || cfg.mirrorId == cfg.outputId) {
+            copyError("second output missing or identical to first output", error, error_size);
+            return 0;
+        }
+    }
     cfg.mode = exclusive_input ? ta::win::Mode::Exclusive : ta::win::Mode::Shared;
     cfg.separateOutputMode = true;
     cfg.outputMode = ta::win::Mode::Shared;
-    cfg.gain = 1.0f;
+    cfg.gain = mirror_name ? 0.0f : 1.0f;  // configure tuning before unmuting both outputs
     cfg.tuner = true;
     auto engine = std::make_unique<ta::win::Engine>();
     std::string message;
@@ -298,6 +310,16 @@ void ta_monitor_pitch(float* detected_hz, float* target_hz, float* confidence) {
     if (confidence) *confidence = c;
 }
 
+float ta_monitor_input_rms(void) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    return g_engine ? g_engine->stats().inputRms.load(std::memory_order_relaxed) : 0.f;
+}
+
+float ta_monitor_output_rms(void) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    return g_engine ? g_engine->stats().outputRms.load(std::memory_order_relaxed) : 0.f;
+}
+
 float ta_monitor_peak(void) {
     std::lock_guard<std::mutex> lock(g_lock);
     return g_engine ? g_engine->stats().inputPeak.exchange(0.0f) : 0.0f;
@@ -360,15 +382,27 @@ int32_t ta_monitor_read(int16_t* out, int32_t max_frames) {
     return total;
 }
 
-int32_t ta_loopback_start(char* error, int32_t error_size) {
+static int32_t startLoopback(uint32_t pid, char* error, int32_t error_size) {
     std::lock_guard<std::mutex> lock(g_loopLock);
     if (!g_loopback) g_loopback = std::make_unique<ta::win::ProcessLoopback>();
     std::string message;
-    if (!g_loopback->start(message)) {
+    if (!g_loopback->start(message, pid)) {
         copyError(message, error, error_size);
         return 0;
     }
     return 1;
+}
+
+int32_t ta_loopback_start(char* error, int32_t error_size) {
+    return startLoopback(0, error, error_size);
+}
+
+int32_t ta_loopback_start_process(uint32_t pid, char* error, int32_t error_size) {
+    if (!pid) {
+        copyError("missing process id", error, error_size);
+        return 0;
+    }
+    return startLoopback(pid, error, error_size);
 }
 
 void ta_loopback_stop(void) {

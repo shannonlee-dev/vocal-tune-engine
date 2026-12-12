@@ -20,7 +20,8 @@ public:
     ProcessLoopback& operator=(const ProcessLoopback&) = delete;
 
     // Blocks until the capture runs (true) or failed (false, error set).
-    bool start(std::string& error);
+    // Nonzero: capture only this process tree. Zero preserves the original MR path.
+    bool start(std::string& error, std::uint32_t target = 0);
     void stop();
     bool running() const;
     // Frame k of the stream is startTime() + k / kRate seconds on the QueryPerformanceCounter

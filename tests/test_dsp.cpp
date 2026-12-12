@@ -9,6 +9,7 @@
 #include "diagnostics/timing_stats.h"
 #include "dsp/drift_compensator.h"
 #include "dsp/spsc_ring.h"
+#include "dsp/output_rms.h"
 
 static int failures = 0;
 #define CHECK(cond)                                                              \
@@ -136,7 +137,20 @@ static void timing_percentiles() {
     CHECK(std::fabs(s.p50 - 50.5) <= 1 && std::fabs(s.p99 - 99) <= 1);
 }
 
+static void output_rms_tracks_clamped_audio() {
+    ta::OutputRms meter(4);
+    meter.push(.5f);
+    CHECK(meter.rms() == .5f);
+    meter.push(-2.f);
+    meter.push(.5f);
+    meter.push(0.f);
+    CHECK(std::fabs(meter.rms() - std::sqrt(1.5 / 4)) < 1e-6);
+    for (int i = 0; i < 4; ++i) meter.push(0.f);
+    CHECK(meter.rms() == 0.f);
+}
+
 int main() {
+    output_rms_tracks_clamped_audio();
     ring_preserves_order_and_bounds();
     ring_is_safe_across_threads();
     drift_is_absorbed_without_glitches();

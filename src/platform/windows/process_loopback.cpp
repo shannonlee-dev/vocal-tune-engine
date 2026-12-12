@@ -84,6 +84,7 @@ private:
 
 struct ProcessLoopback::Impl {
     std::thread thread;
+    std::uint32_t target = 0;
     HANDLE stopEvent = nullptr;
     std::atomic<bool> alive{false};
     double startSeconds = 0;
@@ -155,11 +156,13 @@ struct ProcessLoopback::Impl {
         CoUninitialize();
     }
 
-    static std::string open(ComPtr<IAudioClient>& client, ComPtr<IAudioCaptureClient>& capture, HANDLE packetEvent) {
+    std::string open(ComPtr<IAudioClient>& client, ComPtr<IAudioCaptureClient>& capture, HANDLE packetEvent) {
         AUDIOCLIENT_ACTIVATION_PARAMS params{};
         params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
-        params.ProcessLoopbackParams.TargetProcessId = GetCurrentProcessId();
-        params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+        params.ProcessLoopbackParams.TargetProcessId = target ? target : GetCurrentProcessId();
+        params.ProcessLoopbackParams.ProcessLoopbackMode = target
+            ? PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+            : PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
         PROPVARIANT activation{};
         activation.vt = VT_BLOB;
         activation.blob.cbSize = sizeof params;
@@ -248,9 +251,10 @@ ProcessLoopback::ProcessLoopback() : impl_(std::make_unique<Impl>()) {}
 
 ProcessLoopback::~ProcessLoopback() { stop(); }
 
-bool ProcessLoopback::start(std::string& error) {
+bool ProcessLoopback::start(std::string& error, std::uint32_t target) {
     stop();
     auto& m = *impl_;
+    m.target = target;
     m.startDone = false;
     m.startError.clear();
     {

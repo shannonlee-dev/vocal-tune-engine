@@ -5,6 +5,10 @@ WSL2에서 개발하고, **네이티브 Windows x64 실행 파일**로 빌드해
 
 ## 기능
 
+- **C API v13:** `ta_monitor_start_dual`은 보정과 음량 적용 뒤의 음성을 두 공유 출력에 보낸다. 두 번째 출력의 독립적인 클록은 별도 FIFO로 보정한다.
+
+- **C API v12:** 특정 앱의 소리만 받을 때는 `ta_loopback_start_process`에 대상 PID를 넘긴다. 해당 프로세스와 자식만 포함하고 0은 거부한다. 기존 반주 녹음과 같은 캡처를 사용한다.
+
 Speaking Recorder의 노래 모드가 이 엔진의 튠 DSP와 네이티브 모니터 C API(`src/api/ta_tune.h`)를 쓴다.
 
 - **튠 DSP:** YIN 음정 검출, 반음 단위·자동 키·수동 키 스냅, 성문 펄스에 맞춘 인과적 TD-PSOLA, 11.3 ms 선행 분석.

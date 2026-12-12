@@ -43,6 +43,7 @@ struct StreamInfo {
 
 struct EngineConfig {
     std::wstring inputId, outputId;   // empty = Windows default device
+    std::wstring mirrorId;            // optional shared copy of processed output
     Mode mode = Mode::Exclusive;      // both directions unless outputMode is set
     bool separateOutputMode = false;
     Mode outputMode = Mode::Shared;   // e.g. shared so other apps (the beat) keep playing
@@ -61,6 +62,8 @@ struct LiveStats {
     std::atomic<std::uint64_t> driftDropped{0}, driftRepeated{0};
     std::atomic<std::uint64_t> waitTimeouts{0};
     std::atomic<std::uint32_t> fifoLevel{0};
+    std::atomic<float> inputRms{0};
+    std::atomic<float> outputRms{0};
     mutable std::atomic<float> inputPeak{0};  // peak-hold, reset by the reader
 };
 
